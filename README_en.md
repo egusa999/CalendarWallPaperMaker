@@ -64,3 +64,7 @@ Run `build_exe.bat` to produce `%LOCALAPPDATA%\CalendarWallpaperMaker\dist\Calen
 - The tray entry may be listed as "Python" by Windows, because the app runs under Python itself (packaging it as an exe fixes this).
 - The tray menu and dialogs follow the selected language; log messages and the `cli.py` help stay in Japanese.
 - See `rules.md` for detailed specifications and `open_issues.md` for open issues (both in Japanese).
+
+## License
+
+MIT (see [LICENSE](LICENSE)).

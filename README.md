@@ -63,3 +63,7 @@ python3 daily_wallpaper.py   # 今日の壁紙を生成して適用(cron / タ�
 - 記号(☁ ☂)はフォントによって無いため、記号だけ別フォントで描いています。
 - トレイのアプリ名が「Python」と表示される場合があります(Python のまま動かしているため。exe 化すると直ります)。
 - 詳細な仕様は `rules.md`、未解決事項は `open_issues.md` を参照。
+
+## ライセンス
+
+MIT([LICENSE](LICENSE) 参照)。
