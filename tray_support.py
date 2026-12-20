@@ -9,6 +9,8 @@ import os
 import subprocess
 import sys
 
+from i18n import t
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -19,6 +21,17 @@ except Exception:  # ImportError や、GUI無しの環境での初期化失敗
 APP_NAME = "CalendarWallpaperMaker"
 SETTINGS_PATH = os.path.expanduser("~/.calendar_wallpaper_settings.json")
 _APP_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")
+
+
+def is_frozen() -> bool:
+    """PyInstaller で exe 化されて動いているか。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def resource_path(*parts: str) -> str:
+    """同梱ファイル(assets など)のパス。exe化時は展開先(_MEIPASS)、通常はこのファイルの隣。"""
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, *parts)
 
 
 def tray_available() -> bool:
@@ -47,6 +60,8 @@ def save_settings(settings: dict) -> None:
 # ---- 自動起動 ---------------------------------------------------------------
 
 def _launch_command() -> list[str]:
+    if is_frozen():
+        return [sys.executable, "--tray"]  # exe 自身を起動する
     exe = sys.executable
     if sys.platform == "win32":
         pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
@@ -144,18 +159,18 @@ def create_tray_icon(on_open, on_refresh, on_quit):
     if pystray is None:
         return None
     from PIL import Image
-    icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app_icon.png")
+    icon_path = resource_path("assets", "app_icon.png")
     try:
         img = Image.open(icon_path).convert("RGBA").resize((64, 64), Image.LANCZOS)
     except (OSError, ValueError):
         logger.warning("トレイ用アイコンを読めません: %s(単色で代用)", icon_path)
         img = Image.new("RGBA", (64, 64), (226, 48, 48, 255))
     menu = pystray.Menu(
-        pystray.MenuItem("開く", lambda: on_open(), default=True),
-        pystray.MenuItem("今日の壁紙を更新して適用", lambda: on_refresh()),
-        pystray.MenuItem("終了", lambda: on_quit()),
+        pystray.MenuItem(t("tray_open"), lambda: on_open(), default=True),
+        pystray.MenuItem(t("tray_refresh"), lambda: on_refresh()),
+        pystray.MenuItem(t("tray_quit"), lambda: on_quit()),
     )
-    return pystray.Icon(APP_NAME, img, "カレンダー壁紙メーカー", menu)
+    return pystray.Icon(APP_NAME, img, t("app_title"), menu)
 
 
 # ---- 二重起動の防止 ---------------------------------------------------------

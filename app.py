@@ -51,6 +51,7 @@ from font_utils import list_available_font_families
 from weather import fetch_weather_detailed
 from cli import _get_default_background
 import tray_support
+from i18n import t, set_language, get_language, LANGUAGES
 
 WEATHER_LOCATION = "Okayama"  # daily_wallpaper.py と同じ既定の天気取得場所(rules.md F-4)
 
@@ -60,16 +61,16 @@ logger = logging.getLogger(__name__)
 WALLPAPER_OUTPUT_PATH = os.path.expanduser("~/calendar_wallpaper.png")  # daily_wallpaper.py と同じ
 DATE_CHECK_INTERVAL_MS = 30 * 60 * 1000  # 常駐中に日付変更を確認する間隔
 
-TAB_TODAY_TITLE = "本日の表示"
-TAB_CALENDAR_TITLE = "カレンダー(年月指定)"
-
 RESOLUTION_LABEL_TO_SIZE = {label: (w, h) for label, w, h in RESOLUTION_PRESETS}
 
 
 class CalendarWallpaperApp(tk.Tk):
     def __init__(self, start_in_tray: bool = False, event_queue: queue.Queue | None = None):
         super().__init__()
-        self.title("カレンダー壁紙メーカー")
+        self._i18n: list = []  # 言語切替で更新する (widget, option, key or callable)
+        self._settings = tray_support.load_settings()
+        set_language(self._settings.get("language", "ja"))
+        self.title(t("app_title"))
         _apply_window_icon(self)
         self.resizable(True, True)
         self.columnconfigure(0, weight=1)
@@ -83,7 +84,6 @@ class CalendarWallpaperApp(tk.Tk):
         self._tray_icon = None
         self._tray_events: queue.Queue = event_queue if event_queue is not None else queue.Queue()
         self._last_applied_date: datetime.date | None = None
-        self._settings = tray_support.load_settings()
 
         self._build_widgets()
         self._save_button.configure(state="normal")
@@ -173,7 +173,7 @@ class CalendarWallpaperApp(tk.Tk):
             tray_support.set_autostart(enabled)
         except Exception as exc:
             logger.exception("自動起動の設定に失敗しました。")
-            messagebox.showerror("自動起動", f"設定に失敗しました: {exc}")
+            messagebox.showerror(t("autostart_title"), t("autostart_failed", exc=exc))
             self._autostart_var.set(tray_support.is_autostart_enabled())
             return
         if enabled and not self._tray_resident_var.get() and tray_support.tray_available():
@@ -213,15 +213,15 @@ class CalendarWallpaperApp(tk.Tk):
         except Exception as exc:
             logger.exception("壁紙の更新に失敗しました。")
             if notify:
-                messagebox.showerror("壁紙に設定", f"壁紙の更新に失敗しました:\n{exc}")
+                messagebox.showerror(t("wp_title"), t("wp_failed", exc=exc))
             return False
         if notify:
             if ok:
-                messagebox.showinfo("壁紙に設定", "壁紙に設定しました。")
+                messagebox.showinfo(t("wp_title"), t("wp_done"))
             else:
                 messagebox.showwarning(
-                    "壁紙に設定",
-                    f"画像は保存しましたが、壁紙への設定に失敗しました。\n手動で設定してください:\n{WALLPAPER_OUTPUT_PATH}",
+                    t("wp_title"),
+                    t("wp_not_applied", path=WALLPAPER_OUTPUT_PATH),
                 )
         return ok
 
@@ -248,6 +248,30 @@ class CalendarWallpaperApp(tk.Tk):
         except RuntimeError:
             pass  # ウィンドウ終了後
 
+    def _tx(self, widget, spec, option: str = "text"):
+        """widget の文字を言語切替に追従させる(spec は文字列キー、または文字列を返す関数)。"""
+        self._i18n.append((widget, option, spec))
+        widget.configure(**{option: spec() if callable(spec) else t(spec)})
+        return widget
+
+    def _apply_language(self):
+        self.title(t("app_title"))
+        for widget, option, spec in self._i18n:
+            widget.configure(**{option: spec() if callable(spec) else t(spec)})
+        for i, key in enumerate(("tab_today", "tab_calendar")):
+            self._notebook.tab(i, text=t(key))
+        self._preview_canvas.itemconfigure(self._preview_placeholder_text_id, text=t("preview_placeholder"))
+        if self._tray_icon is not None:  # トレイのメニューも作り直す
+            self._stop_tray()
+            self._ensure_tray()
+
+    def _on_language_changed(self, _event=None):
+        label_to_code = {v: k for k, v in LANGUAGES.items()}
+        set_language(label_to_code.get(self._language_var.get(), "ja"))
+        self._settings["language"] = get_language()
+        tray_support.save_settings(self._settings)
+        self._apply_language()
+
     def _build_widgets(self):
         today = datetime.date.today()
 
@@ -255,36 +279,38 @@ class CalendarWallpaperApp(tk.Tk):
         top_frame.grid(row=0, column=0, sticky="ew")
         top_frame.columnconfigure(1, weight=1)
 
-        self._select_button = ttk.Button(
-            top_frame, text="画像を選択...", command=self._on_select_image
-        )
+        self._select_button = self._tx(ttk.Button(
+            top_frame, command=self._on_select_image
+        ), "select_image")
         self._select_button.grid(row=0, column=0, padx=(0, 10))
 
-        self._path_label = ttk.Label(top_frame, text="(画像未選択: 標準の背景を使用)")
+        self._path_label = self._tx(
+            ttk.Label(top_frame),
+            lambda: self._source_image_path or t("no_image"))
         self._path_label.grid(row=0, column=1, sticky="w")
 
-        self._save_button = ttk.Button(
-            top_frame, text="名前を付けて保存...", command=self._on_save,
+        self._save_button = self._tx(ttk.Button(
+            top_frame, command=self._on_save,
             state="disabled",
-        )
+        ), "save_as")
         self._save_button.grid(row=0, column=2, sticky="ne")
 
-        self._apply_button = ttk.Button(
-            top_frame, text="壁紙に設定", command=self._on_apply_now,
-        )
+        self._apply_button = self._tx(ttk.Button(
+            top_frame, command=self._on_apply_now,
+        ), "set_wallpaper")
         self._apply_button.grid(row=0, column=3, sticky="ne", padx=(6, 0))
 
         # タブ: 「本日の表示」(毎日書き換え・年月指定なし・黒帯なし) / 「カレンダー」(年月指定)
         self._notebook = ttk.Notebook(self)
         self._notebook.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
-        for title in (TAB_TODAY_TITLE, TAB_CALENDAR_TITLE):
-            self._notebook.add(ttk.Frame(self._notebook, height=1), text=title)
+        for key in ("tab_today", "tab_calendar"):
+            self._notebook.add(ttk.Frame(self._notebook, height=1), text=t(key))
         self._notebook.bind("<<NotebookTabChanged>>", lambda e: self._on_tab_changed())
 
         date_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         date_frame.grid(row=2, column=0, sticky="ew")
 
-        ttk.Label(date_frame, text="年:").grid(row=0, column=0)
+        self._tx(ttk.Label(date_frame), "year").grid(row=0, column=0)
         self._year_var = tk.IntVar(value=today.year)
         self._year_spin = ttk.Spinbox(
             date_frame, from_=YEAR_MIN, to=YEAR_MAX, textvariable=self._year_var, width=6,
@@ -294,7 +320,7 @@ class CalendarWallpaperApp(tk.Tk):
         self._year_spin.bind("<Return>", lambda e: self._on_date_changed())
         self._year_spin.bind("<FocusOut>", lambda e: self._on_date_changed())
 
-        ttk.Label(date_frame, text="月:").grid(row=0, column=2)
+        self._tx(ttk.Label(date_frame), "month").grid(row=0, column=2)
         self._month_var = tk.StringVar(value=MONTH_NAMES_EN[today.month - 1])
         self._month_combo = ttk.Combobox(
             date_frame, textvariable=self._month_var, values=MONTH_NAMES_EN,
@@ -306,7 +332,7 @@ class CalendarWallpaperApp(tk.Tk):
         options_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         options_frame.grid(row=3, column=0, sticky="ew")
 
-        ttk.Label(options_frame, text="解像度:").grid(row=0, column=0)
+        self._tx(ttk.Label(options_frame), "resolution").grid(row=0, column=0)
         self._resolution_var = tk.StringVar(value=DEFAULT_RESOLUTION_LABEL)
         self._resolution_combo = ttk.Combobox(
             options_frame, textvariable=self._resolution_var,
@@ -316,7 +342,7 @@ class CalendarWallpaperApp(tk.Tk):
         self._resolution_combo.grid(row=0, column=1, padx=(2, 15))
         self._resolution_combo.bind("<<ComboboxSelected>>", lambda e: self._on_date_changed())
 
-        ttk.Label(options_frame, text="出力形式:").grid(row=0, column=2)
+        self._tx(ttk.Label(options_frame), "format").grid(row=0, column=2)
         self._format_var = tk.StringVar(value=DEFAULT_OUTPUT_FORMAT)
         for i, fmt in enumerate(OUTPUT_FORMATS):
             ttk.Radiobutton(
@@ -326,19 +352,19 @@ class CalendarWallpaperApp(tk.Tk):
         layout_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         layout_frame.grid(row=4, column=0, sticky="ew")
 
-        ttk.Label(layout_frame, text="カレンダーの形式:").grid(row=0, column=0)
+        self._tx(ttk.Label(layout_frame), "calendar_style").grid(row=0, column=0)
         calendar_layouts = [lo for lo in CALENDAR_LAYOUTS if lo != LAYOUT_TODAY]
         self._layout_var = tk.StringVar(value=calendar_layouts[0])  # カレンダータブの形式
         for i, layout in enumerate(calendar_layouts):
-            ttk.Radiobutton(
-                layout_frame, text=LAYOUT_LABELS[layout], value=layout,
+            self._tx(ttk.Radiobutton(
+                layout_frame, value=layout,
                 variable=self._layout_var, command=self._on_date_changed,
-            ).grid(row=0, column=1 + i, padx=(2, 8))
+            ), "layout_" + layout).grid(row=0, column=1 + i, padx=(2, 8))
 
         overlay_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         overlay_frame.grid(row=5, column=0, sticky="ew")
 
-        ttk.Label(overlay_frame, text="カレンダー背景の濃さ:").grid(row=0, column=0)
+        self._tx(ttk.Label(overlay_frame), "overlay").grid(row=0, column=0)
         self._overlay_alpha_var = tk.IntVar(value=OVERLAY_ALPHA_DEFAULT)
         self._overlay_scale = ttk.Scale(
             overlay_frame, from_=OVERLAY_ALPHA_MIN, to=OVERLAY_ALPHA_MAX,
@@ -357,7 +383,7 @@ class CalendarWallpaperApp(tk.Tk):
         font_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         font_frame.grid(row=6, column=0, sticky="ew")
 
-        ttk.Label(font_frame, text="フォント:").grid(row=0, column=0)
+        self._tx(ttk.Label(font_frame), "font").grid(row=0, column=0)
         # 既定 Verdana → 無ければ近い順(DejaVu Sans / Segoe UI / Arial)→ 先頭
         default_family = next(
             (f for f in (DEFAULT_FONT_FAMILY, "DejaVu Sans", "Segoe UI", "Arial")
@@ -373,7 +399,7 @@ class CalendarWallpaperApp(tk.Tk):
         self._font_family_combo.grid(row=0, column=1, padx=(2, 15))
         self._font_family_combo.bind("<<ComboboxSelected>>", lambda e: self._on_date_changed())
 
-        ttk.Label(font_frame, text="曜日・日付のサイズ:").grid(row=0, column=2)
+        self._tx(ttk.Label(font_frame), "font_size").grid(row=0, column=2)
         self._font_size_var = tk.IntVar(value=CELL_FONT_SIZE_DEFAULT)
         self._font_size_scale = ttk.Scale(
             font_frame, from_=CELL_FONT_SIZE_MIN, to=CELL_FONT_SIZE_MAX,
@@ -386,10 +412,10 @@ class CalendarWallpaperApp(tk.Tk):
         self._font_size_value_label.grid(row=0, column=4)
 
         self._stroke_enabled_var = tk.BooleanVar(value=STROKE_ENABLED_DEFAULT)
-        self._stroke_checkbox = ttk.Checkbutton(
-            font_frame, text="黒縁取り(白背景対策)", variable=self._stroke_enabled_var,
+        self._stroke_checkbox = self._tx(ttk.Checkbutton(
+            font_frame, variable=self._stroke_enabled_var,
             command=self._on_date_changed,
-        )
+        ), "stroke")
         self._stroke_checkbox.grid(row=0, column=5, padx=(15, 0))
 
         # ttk.Label は width/height を文字数・行数単位でしか指定できず、画像未表示時に
@@ -402,7 +428,7 @@ class CalendarWallpaperApp(tk.Tk):
         self._preview_canvas.grid(row=7, column=0, padx=10, pady=10)
         self._preview_placeholder_text_id = self._preview_canvas.create_text(
             PREVIEW_MAX_WIDTH / 2, PREVIEW_MAX_HEIGHT / 2,
-            text="ここにプレビューが表示されます", fill="#aaaaaa",
+            text=t("preview_placeholder"), fill="#aaaaaa",
         )
         self._preview_image_id = None
 
@@ -411,19 +437,28 @@ class CalendarWallpaperApp(tk.Tk):
         tray_ok = tray_support.tray_available()
         self._tray_resident_var = tk.BooleanVar(
             value=bool(self._settings.get("tray_resident", False)) and tray_ok)
-        ttk.Checkbutton(
-            tray_frame, text="閉じたらタスクトレイに常駐" + ("" if tray_ok else "(pystray未導入)"),
+        self._tx(ttk.Checkbutton(
+            tray_frame,
             variable=self._tray_resident_var, command=self._on_tray_option_changed,
             state="normal" if tray_ok else "disabled",
-        ).grid(row=0, column=0, padx=(0, 20))
+        ), lambda: t("tray_resident") + ("" if tray_ok else t("pystray_missing"))).grid(row=0, column=0, padx=(0, 20))
         autostart_ok = tray_support.autostart_supported()
         self._autostart_var = tk.BooleanVar(
             value=tray_support.is_autostart_enabled() if autostart_ok else False)
-        ttk.Checkbutton(
-            tray_frame, text="PC起動時に自動で起動(壁紙も更新)",
+        self._tx(ttk.Checkbutton(
+            tray_frame,
             variable=self._autostart_var, command=self._on_autostart_changed,
             state="normal" if autostart_ok else "disabled",
-        ).grid(row=0, column=1)
+        ), "autostart").grid(row=0, column=1, padx=(0, 20))
+
+        self._tx(ttk.Label(tray_frame), "language").grid(row=0, column=2)
+        self._language_var = tk.StringVar(value=LANGUAGES[get_language()])
+        language_combo = ttk.Combobox(
+            tray_frame, textvariable=self._language_var, values=list(LANGUAGES.values()),
+            state="readonly", width=10,
+        )
+        language_combo.grid(row=0, column=3, padx=(2, 0))
+        language_combo.bind("<<ComboboxSelected>>", self._on_language_changed)
 
     def _overlay_percent_text(self) -> str:
         percent = round(self._overlay_alpha_var.get() / OVERLAY_ALPHA_MAX * 100)
@@ -442,7 +477,7 @@ class CalendarWallpaperApp(tk.Tk):
 
     def _on_select_image(self):
         path = filedialog.askopenfilename(
-            title="壁紙にする画像を選択してください", filetypes=IMAGE_FILE_TYPES,
+            title=t("dlg_choose_image"), filetypes=IMAGE_FILE_TYPES,
         )
         if not path:
             return
@@ -531,15 +566,15 @@ class CalendarWallpaperApp(tk.Tk):
             rendered_preview.thumbnail((PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT), Image.LANCZOS)
         except ImageLoadError as exc:
             logger.error("画像読み込みエラー: %s", exc)
-            messagebox.showerror("画像エラー", str(exc))
+            messagebox.showerror(t("err_image"), str(exc))
             return
         except InvalidCalendarDateError as exc:
             logger.error("日付エラー: %s", exc)
-            messagebox.showerror("日付エラー", str(exc))
+            messagebox.showerror(t("err_date"), str(exc))
             return
         except Exception:
             logger.exception("プレビュー生成中に予期しないエラーが発生しました。")
-            messagebox.showerror("エラー", "プレビューの生成に失敗しました。")
+            messagebox.showerror(t("err_title"), t("err_preview"))
             return
 
         self._preview_photo = ImageTk.PhotoImage(rendered_preview)
@@ -560,7 +595,7 @@ class CalendarWallpaperApp(tk.Tk):
         fmt = self._format_var.get()
         extension = FORMAT_EXTENSIONS[fmt]
         save_path = filedialog.asksaveasfilename(
-            title="保存先を選択してください",
+            title=t("dlg_save_to"),
             defaultextension=extension,
             filetypes=FORMAT_FILE_TYPES[fmt],
         )
@@ -575,13 +610,13 @@ class CalendarWallpaperApp(tk.Tk):
             final_image.save(save_path, format=fmt, **save_kwargs)
         except (ImageLoadError, InvalidCalendarDateError) as exc:
             logger.error("保存用画像の生成に失敗しました: %s", exc)
-            messagebox.showerror("エラー", str(exc))
+            messagebox.showerror(t("err_title"), str(exc))
             return
         except Exception:
             logger.exception("画像の保存に失敗しました: %s", save_path)
-            messagebox.showerror("保存エラー", "画像の保存に失敗しました。")
+            messagebox.showerror(t("err_save_title"), t("err_save"))
             return
-        messagebox.showinfo("保存完了", f"保存しました:\n{save_path}")
+        messagebox.showinfo(t("saved_title"), t("saved", path=save_path))
 
 
 def _set_app_user_model_id() -> None:
@@ -596,7 +631,7 @@ def _set_app_user_model_id() -> None:
 
 
 def _apply_window_icon(root: tk.Tk) -> None:
-    assets = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    assets = tray_support.resource_path("assets")
     ico = os.path.join(assets, "app_icon.ico")
     png = os.path.join(assets, "app_icon.png")
     if sys.platform == "win32" and os.path.isfile(ico):

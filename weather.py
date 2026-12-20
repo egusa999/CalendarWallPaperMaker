@@ -6,10 +6,24 @@
 
 import json
 import logging
-import subprocess
 import re
+import urllib.request
+from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
+
+HTTP_TIMEOUT_SEC = 10
+
+
+def _fetch_url(url: str) -> SimpleNamespace:
+    """URLを取得する(curl外部プロセスは使わない: Windowsでコンソール窓が一瞬出るため)。
+
+    成功なら returncode=0 と stdout(本文)、HTTPエラー・通信失敗なら OSError を送出する。
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})  # wttr.in は curl 風UAで簡潔な形式を返す
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:
+        return SimpleNamespace(returncode=0, stdout=resp.read().decode("utf-8", errors="replace"))
+
 
 # 天気取得ソース
 WEATHER_SOURCE_WTTR = "wttr"
@@ -23,10 +37,7 @@ def fetch_weather_wttr(location: str = "Japan") -> str:
     例: "晴のち曇 / 18→22°C"
     """
     try:
-        result = subprocess.run(
-            ["curl", "-s", f"https://wttr.in/{location}?format=%c+%C"],
-            capture_output=True, text=True, timeout=10,
-        )
+        result = _fetch_url(f"https://wttr.in/{location}?format=%c+%C")
         if result.returncode == 0 and result.stdout.strip():
             # 例: "☀️ +22°C" または " partly cloudy "
             text = result.stdout.strip()
@@ -37,7 +48,7 @@ def fetch_weather_wttr(location: str = "Japan") -> str:
                 temp = temp_match.group(1)
                 return f"{condition} {temp}°C".strip()
             return text
-    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+    except OSError as exc:
         logger.warning("wttr.inからの天気取得に失敗: %s", exc)
     return ""
 
@@ -54,10 +65,7 @@ def fetch_weather_detailed_wttr(location: str = "Japan") -> dict:
     取得失敗時は全Noneを返す。
     """
     try:
-        result = subprocess.run(
-            ["curl", "-s", f"https://wttr.in/{location}?format=j1"],
-            capture_output=True, text=True, timeout=10,
-        )
+        result = _fetch_url(f"https://wttr.in/{location}?format=j1")
         if result.returncode != 0:
             logger.warning("wttr.inのJSON取得に失敗(HTTPエラー)")
             return {"emoji": None, "high_temp": None, "low_temp": None, "precipitation_prob": None}
@@ -119,7 +127,7 @@ def fetch_weather_detailed_wttr(location: str = "Japan") -> dict:
             "low_temp": low_temp,
             "precipitation_prob": precipitation_prob,
         }
-    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError, KeyError, ValueError) as exc:
+    except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
         logger.warning("wttr.inからの詳細天気取得に失敗: %s", exc)
     return {"emoji": None, "high_temp": None, "low_temp": None, "precipitation_prob": None}
 
