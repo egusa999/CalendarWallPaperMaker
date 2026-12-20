@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.lnk
+launch_error.log
+.config/
+*.jpg
+*.jpeg

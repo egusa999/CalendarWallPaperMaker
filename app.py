@@ -1,0 +1,630 @@
+"""カレンダー壁紙メーカー: GUIエントリーポイント。
+
+画像選択・年月選択(カレンダー選択)にGUIを使用し、
+画像を16:9へ加工したうえで下部にカレンダーを描画して保存する。
+出力の透過度・フォーマット(PNG/JPEG)・解像度もGUIから選択できる。
+"""
+
+import datetime
+import logging
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from PIL import Image, ImageTk
+
+from constants import (
+    IMAGE_FILE_TYPES,
+    YEAR_MIN,
+    YEAR_MAX,
+    CELL_FONT_SIZE_REFERENCE_HEIGHT,
+    PREVIEW_MAX_WIDTH,
+    PREVIEW_MAX_HEIGHT,
+    MONTH_NAMES_EN,
+    RESOLUTION_PRESETS,
+    DEFAULT_RESOLUTION_LABEL,
+    OUTPUT_FORMATS,
+    DEFAULT_OUTPUT_FORMAT,
+    FORMAT_JPEG,
+    FORMAT_EXTENSIONS,
+    FORMAT_FILE_TYPES,
+    JPEG_SAVE_QUALITY,
+    OVERLAY_ALPHA_DEFAULT,
+    OVERLAY_ALPHA_MIN,
+    OVERLAY_ALPHA_MAX,
+    CALENDAR_LAYOUTS,
+    LAYOUT_LABELS,
+    DEFAULT_LAYOUT,
+    LAYOUT_TODAY,
+    CELL_FONT_SIZE_MIN,
+    CELL_FONT_SIZE_MAX,
+    CELL_FONT_SIZE_DEFAULT,
+    DEFAULT_FONT_FAMILY,
+    STROKE_ENABLED_DEFAULT,
+)
+from image_processor import load_image, fit_to_16_9, ImageLoadError
+from calendar_renderer import draw_calendar, InvalidCalendarDateError
+from font_utils import list_available_font_families
+from weather import fetch_weather_detailed
+from cli import _get_default_background
+import tray_support
+
+WEATHER_LOCATION = "Okayama"  # daily_wallpaper.py と同じ既定の天気取得場所(rules.md F-4)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger(__name__)
+
+WALLPAPER_OUTPUT_PATH = os.path.expanduser("~/calendar_wallpaper.png")  # daily_wallpaper.py と同じ
+DATE_CHECK_INTERVAL_MS = 30 * 60 * 1000  # 常駐中に日付変更を確認する間隔
+
+TAB_TODAY_TITLE = "本日の表示"
+TAB_CALENDAR_TITLE = "カレンダー(年月指定)"
+
+RESOLUTION_LABEL_TO_SIZE = {label: (w, h) for label, w, h in RESOLUTION_PRESETS}
+
+
+class CalendarWallpaperApp(tk.Tk):
+    def __init__(self, start_in_tray: bool = False, event_queue: queue.Queue | None = None):
+        super().__init__()
+        self.title("カレンダー壁紙メーカー")
+        _apply_window_icon(self)
+        self.resizable(True, True)
+        self.columnconfigure(0, weight=1)
+
+        self._source_image_path: str | None = None
+        self._rendered_image: Image.Image | None = None
+        self._preview_photo: ImageTk.PhotoImage | None = None
+        self._font_families = list_available_font_families()
+
+        self._weather_data: dict | None = None
+        self._tray_icon = None
+        self._tray_events: queue.Queue = event_queue if event_queue is not None else queue.Queue()
+        self._last_applied_date: datetime.date | None = None
+        self._settings = tray_support.load_settings()
+
+        self._build_widgets()
+        self._save_button.configure(state="normal")
+        saved_image = self._settings.get("background_image")
+        if isinstance(saved_image, str) and os.path.isfile(saved_image):
+            self._source_image_path = saved_image
+            self._path_label.configure(text=saved_image)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        threading.Thread(target=self._fetch_weather_async, daemon=True).start()
+        self._update_preview()
+
+        self._poll_tray_events()
+        if self._tray_resident_var.get() or start_in_tray:
+            self._ensure_tray()
+        if start_in_tray:
+            if self._tray_icon is not None:
+                self.withdraw()
+            self._refresh_wallpaper_async()
+        self.after(DATE_CHECK_INTERVAL_MS, self._check_date_changed)
+
+    # ---- タスクトレイ常駐 / 自動起動 ----
+
+    def _ensure_tray(self):
+        if self._tray_icon is not None or not tray_support.tray_available():
+            return
+        icon = tray_support.create_tray_icon(
+            on_open=lambda: self._tray_events.put("open"),
+            on_refresh=lambda: self._tray_events.put("refresh"),
+            on_quit=lambda: self._tray_events.put("quit"),
+        )
+        if icon is None:
+            return
+        try:
+            icon.run_detached()
+        except Exception:
+            logger.exception("タスクトレイの起動に失敗しました。")
+            return
+        self._tray_icon = icon
+
+    def _stop_tray(self):
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.stop()
+            except Exception:
+                logger.exception("タスクトレイの停止に失敗しました。")
+            self._tray_icon = None
+
+    def _poll_tray_events(self):
+        # pystray のコールバックは別スレッドで呼ばれるため、キュー経由でTk側で処理する
+        try:
+            while True:
+                event = self._tray_events.get_nowait()
+                if event == "open":
+                    self.deiconify()
+                    self.lift()
+                elif event == "refresh":
+                    self._refresh_wallpaper_async()
+                elif event == "quit":
+                    self._quit()
+                    return
+        except queue.Empty:
+            pass
+        self.after(300, self._poll_tray_events)
+
+    def _on_close(self):
+        if self._tray_resident_var.get() and self._tray_icon is not None:
+            self.withdraw()  # トレイに常駐して終了しない
+        else:
+            self._quit()
+
+    def _quit(self):
+        self._stop_tray()
+        self.destroy()
+
+    def _on_tray_option_changed(self):
+        resident = bool(self._tray_resident_var.get())
+        self._settings["tray_resident"] = resident
+        tray_support.save_settings(self._settings)
+        if resident:
+            self._ensure_tray()
+        else:
+            self._stop_tray()
+
+    def _on_autostart_changed(self):
+        enabled = bool(self._autostart_var.get())
+        try:
+            tray_support.set_autostart(enabled)
+        except Exception as exc:
+            logger.exception("自動起動の設定に失敗しました。")
+            messagebox.showerror("自動起動", f"設定に失敗しました: {exc}")
+            self._autostart_var.set(tray_support.is_autostart_enabled())
+            return
+        if enabled and not self._tray_resident_var.get() and tray_support.tray_available():
+            # 自動起動時はウィンドウを出さずトレイに常駐させるため、常駐も有効にする
+            self._tray_resident_var.set(True)
+            self._on_tray_option_changed()
+
+    def _refresh_wallpaper_async(self):
+        """天気を取得し直して今日の壁紙を生成・適用する(トレイ/起動時/日付変更時)。"""
+        def work():
+            try:
+                data = fetch_weather_detailed(location=WEATHER_LOCATION)
+                self._weather_data = data or self._weather_data
+            except Exception:
+                logger.exception("天気の取得に失敗しました。")
+            try:
+                self.after(0, self._apply_today_wallpaper)
+            except RuntimeError:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_today_wallpaper(self, force_today: bool = True, notify: bool = False) -> bool:
+        """壁紙を生成してデスクトップに適用する。
+
+        force_today=True: 常に「本日の表示」で作る(トレイ・起動時・日付変更時)。
+        force_today=False: 今開いているタブの表示で作る(「壁紙に設定」ボタン)。
+        どちらも、選択済みの背景画像があればそれを使う。
+        """
+        try:
+            width, height = self._get_selected_resolution()
+            image = self._render(width, height, force_today=force_today)
+            image.save(WALLPAPER_OUTPUT_PATH, format="PNG")
+            ok = tray_support.apply_wallpaper_file(WALLPAPER_OUTPUT_PATH)
+            self._last_applied_date = datetime.date.today()
+            logger.info("壁紙を更新しました(適用=%s): %s", ok, WALLPAPER_OUTPUT_PATH)
+            self._update_preview()
+        except Exception as exc:
+            logger.exception("壁紙の更新に失敗しました。")
+            if notify:
+                messagebox.showerror("壁紙に設定", f"壁紙の更新に失敗しました:\n{exc}")
+            return False
+        if notify:
+            if ok:
+                messagebox.showinfo("壁紙に設定", "壁紙に設定しました。")
+            else:
+                messagebox.showwarning(
+                    "壁紙に設定",
+                    f"画像は保存しましたが、壁紙への設定に失敗しました。\n手動で設定してください:\n{WALLPAPER_OUTPUT_PATH}",
+                )
+        return ok
+
+    def _on_apply_now(self):
+        self._apply_today_wallpaper(force_today=False, notify=True)
+
+    def _check_date_changed(self):
+        # 常駐中に日付が変わったら壁紙を更新する
+        if (self._tray_icon is not None and self._last_applied_date is not None
+                and self._last_applied_date != datetime.date.today()):
+            self._refresh_wallpaper_async()
+        self.after(DATE_CHECK_INTERVAL_MS, self._check_date_changed)
+
+    def _fetch_weather_async(self):
+        """天気を別スレッドで取得し、完了後にプレビューを更新する(失敗時は天気なし)。"""
+        try:
+            data = fetch_weather_detailed(location=WEATHER_LOCATION)
+        except Exception:
+            logger.exception("天気の取得に失敗しました。天気なしで表示します。")
+            return
+        self._weather_data = data or None
+        try:
+            self.after(0, self._update_preview)
+        except RuntimeError:
+            pass  # ウィンドウ終了後
+
+    def _build_widgets(self):
+        today = datetime.date.today()
+
+        top_frame = ttk.Frame(self, padding=10)
+        top_frame.grid(row=0, column=0, sticky="ew")
+        top_frame.columnconfigure(1, weight=1)
+
+        self._select_button = ttk.Button(
+            top_frame, text="画像を選択...", command=self._on_select_image
+        )
+        self._select_button.grid(row=0, column=0, padx=(0, 10))
+
+        self._path_label = ttk.Label(top_frame, text="(画像未選択: 標準の背景を使用)")
+        self._path_label.grid(row=0, column=1, sticky="w")
+
+        self._save_button = ttk.Button(
+            top_frame, text="名前を付けて保存...", command=self._on_save,
+            state="disabled",
+        )
+        self._save_button.grid(row=0, column=2, sticky="ne")
+
+        self._apply_button = ttk.Button(
+            top_frame, text="壁紙に設定", command=self._on_apply_now,
+        )
+        self._apply_button.grid(row=0, column=3, sticky="ne", padx=(6, 0))
+
+        # タブ: 「本日の表示」(毎日書き換え・年月指定なし・黒帯なし) / 「カレンダー」(年月指定)
+        self._notebook = ttk.Notebook(self)
+        self._notebook.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        for title in (TAB_TODAY_TITLE, TAB_CALENDAR_TITLE):
+            self._notebook.add(ttk.Frame(self._notebook, height=1), text=title)
+        self._notebook.bind("<<NotebookTabChanged>>", lambda e: self._on_tab_changed())
+
+        date_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        date_frame.grid(row=2, column=0, sticky="ew")
+
+        ttk.Label(date_frame, text="年:").grid(row=0, column=0)
+        self._year_var = tk.IntVar(value=today.year)
+        self._year_spin = ttk.Spinbox(
+            date_frame, from_=YEAR_MIN, to=YEAR_MAX, textvariable=self._year_var, width=6,
+            command=self._on_date_changed,
+        )
+        self._year_spin.grid(row=0, column=1, padx=(2, 15))
+        self._year_spin.bind("<Return>", lambda e: self._on_date_changed())
+        self._year_spin.bind("<FocusOut>", lambda e: self._on_date_changed())
+
+        ttk.Label(date_frame, text="月:").grid(row=0, column=2)
+        self._month_var = tk.StringVar(value=MONTH_NAMES_EN[today.month - 1])
+        self._month_combo = ttk.Combobox(
+            date_frame, textvariable=self._month_var, values=MONTH_NAMES_EN,
+            state="readonly", width=12,
+        )
+        self._month_combo.grid(row=0, column=3, padx=(2, 15))
+        self._month_combo.bind("<<ComboboxSelected>>", lambda e: self._on_date_changed())
+
+        options_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        options_frame.grid(row=3, column=0, sticky="ew")
+
+        ttk.Label(options_frame, text="解像度:").grid(row=0, column=0)
+        self._resolution_var = tk.StringVar(value=DEFAULT_RESOLUTION_LABEL)
+        self._resolution_combo = ttk.Combobox(
+            options_frame, textvariable=self._resolution_var,
+            values=[label for label, _, _ in RESOLUTION_PRESETS],
+            state="readonly", width=20,
+        )
+        self._resolution_combo.grid(row=0, column=1, padx=(2, 15))
+        self._resolution_combo.bind("<<ComboboxSelected>>", lambda e: self._on_date_changed())
+
+        ttk.Label(options_frame, text="出力形式:").grid(row=0, column=2)
+        self._format_var = tk.StringVar(value=DEFAULT_OUTPUT_FORMAT)
+        for i, fmt in enumerate(OUTPUT_FORMATS):
+            ttk.Radiobutton(
+                options_frame, text=fmt, value=fmt, variable=self._format_var,
+            ).grid(row=0, column=3 + i, padx=(2, 8))
+
+        layout_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        layout_frame.grid(row=4, column=0, sticky="ew")
+
+        ttk.Label(layout_frame, text="カレンダーの形式:").grid(row=0, column=0)
+        calendar_layouts = [lo for lo in CALENDAR_LAYOUTS if lo != LAYOUT_TODAY]
+        self._layout_var = tk.StringVar(value=calendar_layouts[0])  # カレンダータブの形式
+        for i, layout in enumerate(calendar_layouts):
+            ttk.Radiobutton(
+                layout_frame, text=LAYOUT_LABELS[layout], value=layout,
+                variable=self._layout_var, command=self._on_date_changed,
+            ).grid(row=0, column=1 + i, padx=(2, 8))
+
+        overlay_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        overlay_frame.grid(row=5, column=0, sticky="ew")
+
+        ttk.Label(overlay_frame, text="カレンダー背景の濃さ:").grid(row=0, column=0)
+        self._overlay_alpha_var = tk.IntVar(value=OVERLAY_ALPHA_DEFAULT)
+        self._overlay_scale = ttk.Scale(
+            overlay_frame, from_=OVERLAY_ALPHA_MIN, to=OVERLAY_ALPHA_MAX,
+            orient="horizontal", variable=self._overlay_alpha_var, length=200,
+            command=self._on_overlay_scale_changed,
+        )
+        self._overlay_scale.grid(row=0, column=1, padx=(2, 8))
+
+        self._overlay_value_label = ttk.Label(overlay_frame, text=self._overlay_percent_text())
+        self._overlay_value_label.grid(row=0, column=2)
+
+        # カレンダータブ専用の入力欄(本日の表示タブでは隠す)
+        self._calendar_only_frames = [date_frame, layout_frame]
+        overlay_frame.grid_remove()  # 黒帯は不要のため背景の濃さ欄は出さない(値は既定の0のまま)
+
+        font_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        font_frame.grid(row=6, column=0, sticky="ew")
+
+        ttk.Label(font_frame, text="フォント:").grid(row=0, column=0)
+        # 既定 Verdana → 無ければ近い順(DejaVu Sans / Segoe UI / Arial)→ 先頭
+        default_family = next(
+            (f for f in (DEFAULT_FONT_FAMILY, "DejaVu Sans", "Segoe UI", "Arial")
+             if f in self._font_families),
+            next(iter(self._font_families)),
+        )
+        self._font_family_var = tk.StringVar(value=default_family)
+        self._font_family_combo = ttk.Combobox(
+            font_frame, textvariable=self._font_family_var,
+            values=sorted(self._font_families.keys()),
+            state="readonly", width=20,
+        )
+        self._font_family_combo.grid(row=0, column=1, padx=(2, 15))
+        self._font_family_combo.bind("<<ComboboxSelected>>", lambda e: self._on_date_changed())
+
+        ttk.Label(font_frame, text="曜日・日付のサイズ:").grid(row=0, column=2)
+        self._font_size_var = tk.IntVar(value=CELL_FONT_SIZE_DEFAULT)
+        self._font_size_scale = ttk.Scale(
+            font_frame, from_=CELL_FONT_SIZE_MIN, to=CELL_FONT_SIZE_MAX,
+            orient="horizontal", variable=self._font_size_var, length=160,
+            command=self._on_font_size_scale_changed,
+        )
+        self._font_size_scale.grid(row=0, column=3, padx=(2, 8))
+
+        self._font_size_value_label = ttk.Label(font_frame, text=str(self._font_size_var.get()))
+        self._font_size_value_label.grid(row=0, column=4)
+
+        self._stroke_enabled_var = tk.BooleanVar(value=STROKE_ENABLED_DEFAULT)
+        self._stroke_checkbox = ttk.Checkbutton(
+            font_frame, text="黒縁取り(白背景対策)", variable=self._stroke_enabled_var,
+            command=self._on_date_changed,
+        )
+        self._stroke_checkbox.grid(row=0, column=5, padx=(15, 0))
+
+        # ttk.Label は width/height を文字数・行数単位でしか指定できず、画像未表示時に
+        # 意図した16:9の箱にならない(正方形寄りになる)ため、ピクセル指定が正確な
+        # tk.Canvas を使ってプレビュー領域のアスペクト比を保証する。
+        self._preview_canvas = tk.Canvas(
+            self, width=PREVIEW_MAX_WIDTH, height=PREVIEW_MAX_HEIGHT,
+            background="#222222", highlightthickness=0,
+        )
+        self._preview_canvas.grid(row=7, column=0, padx=10, pady=10)
+        self._preview_placeholder_text_id = self._preview_canvas.create_text(
+            PREVIEW_MAX_WIDTH / 2, PREVIEW_MAX_HEIGHT / 2,
+            text="ここにプレビューが表示されます", fill="#aaaaaa",
+        )
+        self._preview_image_id = None
+
+        tray_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        tray_frame.grid(row=8, column=0, sticky="ew")
+        tray_ok = tray_support.tray_available()
+        self._tray_resident_var = tk.BooleanVar(
+            value=bool(self._settings.get("tray_resident", False)) and tray_ok)
+        ttk.Checkbutton(
+            tray_frame, text="閉じたらタスクトレイに常駐" + ("" if tray_ok else "(pystray未導入)"),
+            variable=self._tray_resident_var, command=self._on_tray_option_changed,
+            state="normal" if tray_ok else "disabled",
+        ).grid(row=0, column=0, padx=(0, 20))
+        autostart_ok = tray_support.autostart_supported()
+        self._autostart_var = tk.BooleanVar(
+            value=tray_support.is_autostart_enabled() if autostart_ok else False)
+        ttk.Checkbutton(
+            tray_frame, text="PC起動時に自動で起動(壁紙も更新)",
+            variable=self._autostart_var, command=self._on_autostart_changed,
+            state="normal" if autostart_ok else "disabled",
+        ).grid(row=0, column=1)
+
+    def _overlay_percent_text(self) -> str:
+        percent = round(self._overlay_alpha_var.get() / OVERLAY_ALPHA_MAX * 100)
+        return f"{percent}%"
+
+    def _on_overlay_scale_changed(self, _value):
+        # ttk.Scale の値は浮動小数点で来るため整数へ丸める
+        self._overlay_alpha_var.set(round(float(self._overlay_scale.get())))
+        self._overlay_value_label.configure(text=self._overlay_percent_text())
+        self._on_date_changed()
+
+    def _on_font_size_scale_changed(self, _value):
+        self._font_size_var.set(round(float(self._font_size_scale.get())))
+        self._font_size_value_label.configure(text=str(self._font_size_var.get()))
+        self._on_date_changed()
+
+    def _on_select_image(self):
+        path = filedialog.askopenfilename(
+            title="壁紙にする画像を選択してください", filetypes=IMAGE_FILE_TYPES,
+        )
+        if not path:
+            return
+        self._source_image_path = path
+        self._path_label.configure(text=path)
+        # 自動更新(起動時・トレイ)でも同じ背景を使えるよう保存しておく
+        self._settings["background_image"] = path
+        tray_support.save_settings(self._settings)
+        self._update_preview()
+
+    def _is_today_tab(self) -> bool:
+        return self._notebook.index(self._notebook.select()) == 0
+
+    def _on_tab_changed(self):
+        for frame in self._calendar_only_frames:
+            if self._is_today_tab():
+                frame.grid_remove()
+            else:
+                frame.grid()
+        self._update_preview()
+
+    def _on_date_changed(self):
+        self._update_preview()
+
+    def _get_selected_year_month(self) -> tuple[int, int]:
+        year = int(self._year_var.get())
+        month = MONTH_NAMES_EN.index(self._month_var.get()) + 1
+        return year, month
+
+    def _get_selected_resolution(self) -> tuple[int, int]:
+        return RESOLUTION_LABEL_TO_SIZE[self._resolution_var.get()]
+
+    def _get_preview_render_size(self) -> tuple[int, int]:
+        """プレビュー描画サイズを、選択中の出力解像度と同じ縦横比で算出する。
+
+        高さは基準解像度(CELL_FONT_SIZE_REFERENCE_HEIGHT)に固定し、フォントサイズの
+        丸め誤差を避けつつ、幅だけを選択解像度のアスペクト比に合わせて調整する。
+        """
+        target_width, target_height = self._get_selected_resolution()
+        aspect_ratio = target_width / target_height
+        preview_height = CELL_FONT_SIZE_REFERENCE_HEIGHT
+        preview_width = round(preview_height * aspect_ratio)
+        return preview_width, preview_height
+
+    def _render(self, target_width: int, target_height: int, force_today: bool = False) -> Image.Image:
+        if self._source_image_path:
+            source = load_image(self._source_image_path)
+        else:
+            source = _get_default_background()
+        fitted = fit_to_16_9(source, target_width, target_height)
+        year, month = self._get_selected_year_month()
+        overlay_alpha = int(self._overlay_alpha_var.get())
+        layout = LAYOUT_TODAY if (force_today or self._is_today_tab()) else self._layout_var.get()
+        highlight_date = None
+        weather_data = None
+        if layout == LAYOUT_TODAY:
+            # 「本日の表示」は常に今日の日付(年月の選択は無視)
+            today = datetime.date.today()
+            year, month = today.year, today.month
+            highlight_date = (today.year, today.month, today.day)
+            weather_data = self._weather_data
+            overlay_alpha = 0  # 本日の表示は黒帯なし
+        font_paths = self._font_families[self._font_family_var.get()]
+        cell_font_size = int(self._font_size_var.get())
+        stroke_enabled = bool(self._stroke_enabled_var.get())
+        return draw_calendar(
+            fitted, year, month, overlay_alpha, layout,
+            font_regular_path=font_paths["regular"],
+            font_bold_path=font_paths["bold"],
+            cell_font_size=cell_font_size,
+            stroke_enabled=stroke_enabled,
+            highlight_date=highlight_date,
+            weather_data=weather_data,
+        )
+
+    def _update_preview(self):
+        try:
+            # プレビューは基準解像度の高さでレンダリングしてから表示用に縮小する。
+            # 幅は選択中の出力解像度と同じアスペクト比に合わせる。
+            # (プレビュー解像度をそのまま小さくして直接描画すると、フォントサイズが
+            # 整数pxに丸められる際にスライダーの小さな変化が消えてしまう
+            # 「見た目が変わらないように見えるバグ」が起きるため、高さは基準解像度を維持する)
+            preview_width, preview_height = self._get_preview_render_size()
+            rendered_full = self._render(preview_width, preview_height)
+            rendered_preview = rendered_full.copy()
+            rendered_preview.thumbnail((PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT), Image.LANCZOS)
+        except ImageLoadError as exc:
+            logger.error("画像読み込みエラー: %s", exc)
+            messagebox.showerror("画像エラー", str(exc))
+            return
+        except InvalidCalendarDateError as exc:
+            logger.error("日付エラー: %s", exc)
+            messagebox.showerror("日付エラー", str(exc))
+            return
+        except Exception:
+            logger.exception("プレビュー生成中に予期しないエラーが発生しました。")
+            messagebox.showerror("エラー", "プレビューの生成に失敗しました。")
+            return
+
+        self._preview_photo = ImageTk.PhotoImage(rendered_preview)
+        self._preview_canvas.delete(self._preview_placeholder_text_id)
+        # アスペクト比を保ったまま縮小しているため、余白ができる方向をキャンバス中央に配置する
+        offset_x = (PREVIEW_MAX_WIDTH - rendered_preview.width) // 2
+        offset_y = (PREVIEW_MAX_HEIGHT - rendered_preview.height) // 2
+        if self._preview_image_id is None:
+            self._preview_image_id = self._preview_canvas.create_image(
+                offset_x, offset_y, anchor="nw", image=self._preview_photo,
+            )
+        else:
+            self._preview_canvas.coords(self._preview_image_id, offset_x, offset_y)
+            self._preview_canvas.itemconfigure(self._preview_image_id, image=self._preview_photo)
+        self._save_button.configure(state="normal")
+
+    def _on_save(self):
+        fmt = self._format_var.get()
+        extension = FORMAT_EXTENSIONS[fmt]
+        save_path = filedialog.asksaveasfilename(
+            title="保存先を選択してください",
+            defaultextension=extension,
+            filetypes=FORMAT_FILE_TYPES[fmt],
+        )
+        if not save_path:
+            return
+
+        try:
+            target_width, target_height = self._get_selected_resolution()
+            # 保存時は選択された解像度でフル解像度レンダリングする
+            final_image = self._render(target_width, target_height)
+            save_kwargs = {"quality": JPEG_SAVE_QUALITY} if fmt == FORMAT_JPEG else {}
+            final_image.save(save_path, format=fmt, **save_kwargs)
+        except (ImageLoadError, InvalidCalendarDateError) as exc:
+            logger.error("保存用画像の生成に失敗しました: %s", exc)
+            messagebox.showerror("エラー", str(exc))
+            return
+        except Exception:
+            logger.exception("画像の保存に失敗しました: %s", save_path)
+            messagebox.showerror("保存エラー", "画像の保存に失敗しました。")
+            return
+        messagebox.showinfo("保存完了", f"保存しました:\n{save_path}")
+
+
+def _set_app_user_model_id() -> None:
+    """Windows: タスクバーのアイコンを pythonw ではなくこのアプリのものにする(Tk 生成前に呼ぶ)。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CalendarWallpaperMaker.gui")
+    except (AttributeError, OSError) as exc:
+        logger.warning("AppUserModelID を設定できない: %s", exc)
+
+
+def _apply_window_icon(root: tk.Tk) -> None:
+    assets = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    ico = os.path.join(assets, "app_icon.ico")
+    png = os.path.join(assets, "app_icon.png")
+    if sys.platform == "win32" and os.path.isfile(ico):
+        try:
+            root.iconbitmap(default=ico)
+            return
+        except tk.TclError as exc:
+            logger.warning("アイコン(.ico)を設定できない: %s", exc)
+    if os.path.isfile(png):
+        try:
+            root._app_icon = tk.PhotoImage(file=png)  # GC 対策で保持
+            root.iconphoto(True, root._app_icon)
+        except tk.TclError as exc:
+            logger.warning("アイコン(.png)を設定できない: %s", exc)
+
+
+def main():
+    _set_app_user_model_id()
+    # 二重起動の防止: すでに起動中なら、そちらのウィンドウを前面に出して終了する
+    show_requests: queue.Queue = queue.Queue()
+    instance_lock = tray_support.acquire_single_instance(lambda: show_requests.put("open"))
+    if instance_lock is None:
+        logger.info("すでに起動しています。既存のウィンドウを開きます。")
+        return
+    # 「開く」要求はトレイのイベントと同じキューで処理する
+    app = CalendarWallpaperApp(start_in_tray="--tray" in sys.argv[1:], event_queue=show_requests)
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

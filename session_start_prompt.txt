@@ -1,0 +1,3 @@
+新しいセッションを開始します。
+/root/onedrive/ClaudeCode/CalendarWallPaperMaker/ 内の narrative_log.md → rules.md → open_issues.md の順に全文読み込んでください(narrative_archive.md は不要です)。
+読み込み後、next_session_prompt.txt の「Next Action」に直接進んでください。要約や確認は不要です。
