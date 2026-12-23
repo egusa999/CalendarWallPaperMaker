@@ -37,11 +37,32 @@
 ## E. 運用・体制
 
 - **E-1. OneDrive同期配下(`/root/onedrive/`)でのフォルダのリネームは禁止。** フォルダの新規作成は問題ない。リネームした場合、アップロード反映に最大約20分かかるため、反映確認まで削除・再構成しない。(`/var/log/onedrive-claudecode.log` で `Moving` 行の後のアップロードを確認)。2026-11-29ユーザー確定。
-- **E-2. デフォルトレイアウトは `LAYOUT_TODAY`(本日の表示)。** カレンダーグリッドの代わりに、本日の日付を大きく赤色で表示し、右側に天気、下に曜日を表示する。詳細は rules/calendar-layout.md 参照。
+- **E-2. デフォルトレイアウトは `LAYOUT_TODAY`(本日の表示)。** 上に年月タイトル、下に日付(白・タイトル比1.8倍)+曜日(英語3文字・日付と同サイズ・太字)+天気(太字・タイトルと同サイズ=`TODAY_WEATHER_SIZE_RATIO` 1.0。2026-12-23に1.2から縮小)を左下寄せで並べる。年月の指定はなく、常に今日を描く。
+- **E-3. 黒帯(カレンダー背景オーバーレイ)は全レイアウトで不要。** `OVERLAY_ALPHA_DEFAULT = 0`、GUIの濃さ欄は非表示。可読性は黒縁取りに頼る。2026-12-21ユーザー確定。
+- **E-4. Gitのpushは `git -c credential.helper= -c credential.helper='!gh auth git-credential' push`。** 素の `git push` は認証情報が無く失敗する(`gh auth setup-git` は全体設定を書き換えるため未実施)。環境変数 `HOME` が未設定のシェルでは `gh` がカレントの `.config/gh` を使うため、`GH_CONFIG_DIR=/root/.config/gh` を付けると本体側の認証になる(2026-12-23にこの方法でpush)。コミット・pushはユーザーが依頼したときだけ行う。
 
 ## F. 天気表示
 
-- **F-1. 天気情報はデフォルトで `wttr.in`(無料・APIキー不要)を使用。** 取得失敗時は空文字列でフォールバックし、エラーにはしない。
+- **F-1. 天気情報はデフォルトで `wttr.in`(無料・APIキー不要)を使用。** GUI・CLIとも `fetch_weather_detailed()`(JSON、format=j1)で絵文字・最高/最低気温・降水確率を取る(旧F-3を統合)。取得失敗時もエラーにはしない(全項目Noneの辞書を返す。空ではないので `data or 前回値` で判定しない)。
 - **F-2. 天気取得ソースを `OpenWeatherMap` に変更する場合は、`daily_wallpaper.py` の `WEATHER_SOURCE` / `OPENWEATHER_API_KEY` / `OPENWEATHER_LAT` / `OPENWEATHER_LON` を設定する。**
-- **F-3. 天気情報は `fetch_weather_detailed()` で JSON 形式(wttr.in format=j1)から取得。** 絵文字・最高気温・最低気温・降水確率を返す。
 - **F-4. デフォルトの天気取得場所は「岡山」。`daily_wallpaper.py` の `WEATHER_LOCATION` で指定。**
+- **F-5. 天気取得は外部コマンド(`curl`)を使わず `urllib` で行う。** コンソール無しの起動でも、Windowsで黒いCMD窓が一瞬出るため(2026-12-21に発覚・修正)。
+- **F-6. GUIの天気は3時間おきに取り直す(`WEATHER_REFRESH_INTERVAL`)。失敗時は約5分間隔で再試行し、当日の取得済みデータは残す。前日の天気は出さない。** 日付変更と合わせて1分おきに確認する。
+- **F-7. 自動で壁紙を作り直すのは「本日の表示」を適用済みのときだけ。** 適用状態は設定ファイルの `today_wallpaper_applied` に保存し、手動起動時も適用し直す。「カレンダー」タブの壁紙は天気更新では上書きしない(日付変更時は従来どおり「本日の表示」になる)。
+- **F-8. 気温は「最高/最低°C」(例: `9/1°C`、`4/-2°C`)。「+」は付けず、氷点下の「-」だけ付ける。** 整形は `format_temperature_range()` に集約。`℃` は1文字だとフォントに無いことがあるため `°C` を使う。2026-12-23ユーザー確定。
+
+## G. 表示・フォント(本日の表示)
+
+- **G-1. 記号(☁☂など ASCII 以外)は通常フォントに無いことが多いため、`FONT_CANDIDATES_SYMBOL` の別フォントで描く。** Verdana 既定にしたとき ☁☂ が消えた不具合の対策。降水確率は文字「降水」でなく ☂ アイコン。
+- **G-2. 曜日・天気のフォントは選択中のフォント(太字)のサイズ違いを使う(`font_variant`)。** 固定の候補リストから探し直さない(選択と食い違うため)。曜日は英語3文字。
+- **G-3. 既定フォントは Verdana(`DEFAULT_FONT_FAMILY`)。** 無い環境では DejaVu Sans → Segoe UI → Arial → 先頭の順で代替。
+
+## H. 起動・常駐・配布・公開
+
+- **H-1. 二重起動は localhost ポート 47653 の占有で防ぐ(`tray_support.acquire_single_instance`)。** 2つ目は先客へ「開く」を送って終了する。
+- **H-2. トレイ常駐は `pystray` 任意。** 未導入ならチェックだけ無効。トレイ表示名が「Python」になるのは pythonw 起動のため(exe化で解消)。
+- **H-3. exe は `build_exe.bat` で OneDrive の外(`%LOCALAPPDATA%\CalendarWallpaperMaker\`)にビルドする。** OneDrive 配下だと build フォルダ削除で PermissionError になる。管理者権限では実行しない。起動中のexeはファイルをロックして PermissionError になるため、トレイから終了してからビルドする(bat 冒頭で確認)。`create_shortcut.bat` はそのexeを優先して指す。
+- **H-4. `.vbs` は UTF-16 LE(BOM付き)、`.bat` は ASCII のみ。** 日本語名は文字化けするため英数字ファイル名(launch_gui.vbs など)。起動エラーログは `launch_error.log`(カレント)。
+- **H-5. 表示文字列(日本語/English)は `i18n.py` に集約し、ログと cli.py ヘルプは日本語のまま。** 言語・トレイ設定・背景画像は `~/.calendar_wallpaper_settings.json`。
+- **H-6. GitHub: `egusa999/CalendarWallPaperMaker`(public・MIT)。** exe の zip は git に入れず Release に添付する(v1.0.0)。`.config/`(ghのトークン)・`*.jpg`・`*.lnk`・build/dist は除外。
+- **H-7. 配布する変更のたびに `constants.py` の `APP_VERSION` を上げる。** タイトル・トレイの説明・起動ログに表示され、実機が新旧どちらの版かを見分けるのに使う。

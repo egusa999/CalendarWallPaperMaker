@@ -8,3 +8,4 @@ launch_error.log
 build/
 dist/
 *.spec
+*.zip

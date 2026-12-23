@@ -76,6 +76,14 @@ def _is_symbol_char(ch: str) -> bool:
     return ord(ch) > 0x2000
 
 
+def format_temperature_range(high: int, low: int) -> str:
+    """最高/最低気温を整形する(例: "4/-2°C"。符号は氷点下の「-」だけ付ける)。
+
+    "℃"(1文字)は通常フォントに無いことがあるため "°C" を使う。
+    """
+    return f"{high}/{low}°C"
+
+
 def _draw_text_with_symbols(draw, x, y, text, font, symbol_font, fill, stroke_width):
     """通常文字は font、記号は symbol_font で、同じ行に続けて描く。"""
     text = text.replace("\ufe0f", "")
@@ -388,6 +396,7 @@ TODAY_DATE_BLOCK_HEIGHT_FACTOR = 0.75  # 日付ブロックの高さ(日付フ�
 TODAY_SIDE_MARGIN_RATIO = 0.015   # 本日の表示: 左マージン(画像幅比)
 TODAY_BOTTOM_MARGIN_RATIO = 0.015  # 本日の表示: 下マージン(画像高さ比)
 TODAY_DATE_SIZE_RATIO = 1.8        # 本日の日付のフォントサイズ(タイトル比)
+TODAY_WEATHER_SIZE_RATIO = 1.0      # 本日の天気のフォントサイズ(タイトル比)
 TODAY_DATE_TITLE_GAP_RATIO = 0.015  # 日付とタイトルの間隔(画像高さ比)
 
 
@@ -467,23 +476,23 @@ def _draw_today_layout(
         low_temp = weather_data.get("low_temp")
         precip = weather_data.get("precipitation_prob")
 
-        # 天気文字列を構築: "🌧️ +15°/-5° ☂80%"
+        # 天気文字列を構築: "🌧️ 15/-5°C ☂80%"
         parts = []
         if emoji:
             parts.append(emoji)
         if high_temp is not None and low_temp is not None:
-            parts.append(f"+{high_temp}/-{low_temp}")
+            parts.append(format_temperature_range(high_temp, low_temp))
         if precip is not None:
             parts.append(f"☂{precip}%")
         weather_str = " ".join(parts)
 
         if weather_str:
-            weather_font_size = max(1, round(title_font_size * 1.2))
+            weather_font_size = max(1, round(title_font_size * TODAY_WEATHER_SIZE_RATIO))
             weather_font = _variant(title_font, weather_font_size)  # 太字
             symbol_font = _load_font(FONT_CANDIDATES_SYMBOL, weather_font_size)
 
             # 通常フォント(Verdana等)には ☁☂ のグリフが無いため、記号だけ別フォントで描く
-            weather_bbox = draw.textbbox((0, 0), "+0/-0 0%", font=weather_font)
+            weather_bbox = draw.textbbox((0, 0), "0/-0°C 0%", font=weather_font)
             weather_text_w = weather_bbox[2] - weather_bbox[0]
             weather_text_h = weather_bbox[3] - weather_bbox[1]
 

@@ -42,3 +42,47 @@
 ### テスト・検証方法
 - 表示系(Pillow描画結果)はダミー画像・グラデーション画像を使ってPNG出力し、画像として目視確認する方式で検証(このサンドボックス環境にはディスプレイがないため)。
 - Tkinter GUI自体の起動確認は `Xvfb`(仮想ディスプレイ)を使い、`xvfb-run` 経由でウィジェットサイズ・プレビュー更新・保存ボタンの状態変化をPythonスクリプトで検証した。
+
+## セッション2〜3の要約(narrative_logから移動)
+
+### セッション2(2026-11-07)
+- **目的**: 残タスクの確認のみ。コード・仕様の変更なし。
+- **結果**: 残タスクは open_issues.md の通り(中: 実機Windows/Mac確認、低: 横一列の大フォント重なり=仕様制約)。実機確認はユーザー操作が要るため保留。
+- 他セッションから spec_watch(仕様書の見張り)の任意案内あり。本プロジェクトに仕様書は無く、対応不要。
+### セッション3(2026-12-20)
+- **目的**: 壁紙の每日自動更新仕組みを追加。cli.py / daily_wallpaper.py を新規作成。本日の日付を強調表示付きで生成。
+- **詳細**: narrative_archive.md セッション3参照。
+
+## セッション4(narrative_logから移動)
+
+### セッション4(2026-12-20)
+- **目的**: カレンダー表示をやめ「本日の表示」レイアウトに変更。本日の日付を大きく赤色で表示し、横に天気を表示。
+- **実装内容**: `weather.py`(新規)でwttr.in天気を取得。`LAYOUT_TODAY` をデフォルトに。`_draw_today_layout` で本日数字(12%高さ・赤) + 天気 + 曜日を配置。
+- **出力**: `~/calendar_wallpaper.png` に再生成済み(天気: 🌨️ Heavy snow)。
+- **次回優先事項**: cron設定をユーザーが実施。背景画像を指定する場合は `daily_wallpaper.py` の `BACKGROUND_IMAGE` を変更。
+- **詳細**: narrative_archive.md セッション4参照。
+
+## セッション5(narrative_logから移動)
+
+### セッション5(2026-12-20)
+- **目的**: 日付表示を左寄せに変更。フォントをタイトル(月年)と同一サイズに。天気情報を岡山市の絵文字・最高/最低気温・降水確率に変更。
+- **実装内容**:
+  - `weather.py`: `fetch_weather_detailed_wttr()` 新規追加。wttr.inの`format=j1`(JSON)から最高/最低気温・降水確率・天気絵文字を取得。
+  - `calendar_renderer.py`: `_draw_today_layout()` を左寄せに変更。日付フォントを `title_font` に統一。天気表示を "🌨️ +4°/-1° 降水56%" フォーマットに変更。
+  - `cli.py`: `fetch_weather_detailed()` を使用。`draw_calendar()` に `weather_data`(辞書) を渡すように変更。
+  - `daily_wallpaper.py`: `WEATHER_LOCATION` を "Okayama" に変更。
+- **出力**: `/tmp/test_today.png` にテスト生成済み(天気: 🌨️ +4°/-1° 降水56%)。
+- **次回優先事項**: cron設定をユーザーが実施。
+- **詳細**: narrative_archive.md セッション5参照。
+
+## セッション7(2026-12-23)
+
+- **天気が消える原因**: `fetch_weather_detailed()` は失敗時に全項目Noneの辞書を返す。空ではないため `data or self._weather_data` が効かず、正常な天気を上書きしていた。取り直しは日付変更時だけだった。通信失敗を模擬して再現。実機で失敗した理由は未特定。
+- **修正方式**: 取得を `_start_refresh(apply)` に一本化し、結果はスレッドからキュー(`_tray_events`)経由で `_on_weather_fetched` に渡す(mainloop 開始前の `after` 呼び出し失敗で結果を失わないため)。取得中の適用要求は `_refresh_apply` に残す。
+- **気温の符号**: `+{high}/-{low}` と固定で書かれており、最低1℃が「-1」、-2℃が「--2」になっていた(calendar_renderer.py と cli.py の両方)。
+- **「℃が出ない」報告**: 修正前の版が動いていた可能性が高い(launch_error.log が更新されていない)。見分けるためにバージョン表示を追加。直後の exe ビルドは `_avif...pyd` の削除で PermissionError。
+- **検証**: `python -m unittest discover tests`、xvfb での GUI 起動(間隔を数秒に短縮)、修正前後の画像比較(DejaVu Sans)。
+
+## 廃止・統合済みルール
+
+- F-3(天気は `fetch_weather_detailed()` の JSON 形式で取得): 2026-12-23、内容が重なるため F-1 へ統合。番号は再利用しない。

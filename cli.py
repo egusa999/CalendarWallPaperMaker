@@ -36,7 +36,7 @@ from constants import (
     RESOLUTION_PRESETS,
     STROKE_ENABLED_DEFAULT,
 )
-from calendar_renderer import draw_calendar
+from calendar_renderer import draw_calendar, format_temperature_range
 from weather import fetch_weather_detailed, DEFAULT_WEATHER_SOURCE
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -224,7 +224,7 @@ def main():
         if emoji:
             parts.append(emoji)
         if high is not None and low is not None:
-            parts.append(f"+{high}/-{low}")
+            parts.append(format_temperature_range(high, low))
         if precip is not None:
             parts.append(f"降水{precip}%")
         logger.info("天気情報: %s", " ".join(parts))

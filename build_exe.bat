@@ -10,6 +10,14 @@ set "WORK=%ROOT%\build"
 set "DIST=%ROOT%\dist"
 if not exist "%ROOT%" mkdir "%ROOT%"
 
+rem A running exe locks its own files, so stop before building. (CSV output: the table format cuts long names.)
+tasklist /FI "IMAGENAME eq CalendarWallpaperMaker.exe" /FO CSV /NH 2>nul | "%SystemRoot%\System32\find.exe" /I "CalendarWallpaperMaker.exe" >nul
+if not errorlevel 1 (
+    echo CalendarWallpaperMaker is still running.
+    echo Right-click its tray icon, choose Quit, then run this file again.
+    goto :fail
+)
+
 py -m pip install --upgrade pyinstaller pystray pillow
 if errorlevel 1 goto :fail
 

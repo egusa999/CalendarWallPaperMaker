@@ -17,6 +17,7 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk
 
 from constants import (
+    APP_VERSION,
     IMAGE_FILE_TYPES,
     YEAR_MIN,
     YEAR_MAX,
@@ -59,7 +60,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 WALLPAPER_OUTPUT_PATH = os.path.expanduser("~/calendar_wallpaper.png")  # daily_wallpaper.py と同じ
-DATE_CHECK_INTERVAL_MS = 30 * 60 * 1000  # 常駐中に日付変更を確認する間隔
+DATE_CHECK_INTERVAL_MS = 60 * 1000  # 日付変更・天気の取り直しを確認する間隔(スリープ復帰後もこの間隔で気づく)
+WEATHER_REFRESH_INTERVAL = datetime.timedelta(hours=3)  # 天気を取り直し、壁紙にも反映する間隔
+REFRESH_RETRY_INTERVAL = datetime.timedelta(minutes=5)  # 天気取得などに失敗したとき再試行する間隔
 
 RESOLUTION_LABEL_TO_SIZE = {label: (w, h) for label, w, h in RESOLUTION_PRESETS}
 
@@ -70,7 +73,7 @@ class CalendarWallpaperApp(tk.Tk):
         self._i18n: list = []  # 言語切替で更新する (widget, option, key or callable)
         self._settings = tray_support.load_settings()
         set_language(self._settings.get("language", "ja"))
-        self.title(t("app_title"))
+        self.title(f"{t('app_title')} v{APP_VERSION}")
         _apply_window_icon(self)
         self.resizable(True, True)
         self.columnconfigure(0, weight=1)
@@ -81,9 +84,14 @@ class CalendarWallpaperApp(tk.Tk):
         self._font_families = list_available_font_families()
 
         self._weather_data: dict | None = None
+        self._weather_fetched_at: datetime.datetime | None = None  # _weather_data を取得した日時
+        self._refresh_running = False
+        self._refresh_apply = False  # 取得完了後に壁紙も適用するか
+        self._last_refresh_at: datetime.datetime | None = None
         self._tray_icon = None
         self._tray_events: queue.Queue = event_queue if event_queue is not None else queue.Queue()
         self._last_applied_date: datetime.date | None = None
+        self._last_applied_is_today_layout = False
 
         self._build_widgets()
         self._save_button.configure(state="normal")
@@ -92,7 +100,8 @@ class CalendarWallpaperApp(tk.Tk):
             self._source_image_path = saved_image
             self._path_label.configure(text=saved_image)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        threading.Thread(target=self._fetch_weather_async, daemon=True).start()
+        # 前回「本日の表示」を壁紙にしていれば、手動起動でも最新の内容で適用し直す
+        self._start_refresh(apply=self._settings.get("today_wallpaper_applied") is True)
         self._update_preview()
 
         self._poll_tray_events()
@@ -136,7 +145,9 @@ class CalendarWallpaperApp(tk.Tk):
         try:
             while True:
                 event = self._tray_events.get_nowait()
-                if event == "open":
+                if isinstance(event, tuple):  # ("weather", 取得結果)
+                    self._on_weather_fetched(event[1])
+                elif event == "open":
                     self.deiconify()
                     self.lift()
                 elif event == "refresh":
@@ -183,17 +194,41 @@ class CalendarWallpaperApp(tk.Tk):
 
     def _refresh_wallpaper_async(self):
         """天気を取得し直して今日の壁紙を生成・適用する(トレイ/起動時/日付変更時)。"""
+        self._start_refresh(apply=True)
+
+    def _start_refresh(self, apply: bool):
+        """天気を別スレッドで取得する。結果はキュー経由でTk側の _on_weather_fetched が受け取る。"""
+        self._refresh_apply = self._refresh_apply or apply
+        if self._refresh_running:
+            return  # 取得中のものが終わった時点で apply も反映される
+        self._refresh_running = True
+        self._last_refresh_at = datetime.datetime.now()
+
         def work():
+            data = None
             try:
                 data = fetch_weather_detailed(location=WEATHER_LOCATION)
-                self._weather_data = data or self._weather_data
             except Exception:
                 logger.exception("天気の取得に失敗しました。")
-            try:
-                self.after(0, self._apply_today_wallpaper)
-            except RuntimeError:
-                pass
+            self._tray_events.put(("weather", data))
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_weather_fetched(self, data: dict | None):
+        self._refresh_running = False
+        apply, self._refresh_apply = self._refresh_apply, False
+        now = datetime.datetime.now()
+        # 取得失敗時は全項目Noneの辞書が返るため、中身があるときだけ採用する
+        fetched = bool(data) and any(value is not None for value in data.values())
+        if fetched:
+            self._weather_data = data
+            self._weather_fetched_at = now
+        elif self._weather_fetched_at is None or self._weather_fetched_at.date() != now.date():
+            self._weather_data = None  # 前日の天気を今日の天気として出さない
+        # 「本日の表示」を適用済みなら、天気を取り直すたびに壁紙も作り直す
+        if apply or (fetched and self._last_applied_is_today_layout):
+            self._apply_today_wallpaper()
+        else:
+            self._update_preview()
 
     def _apply_today_wallpaper(self, force_today: bool = True, notify: bool = False) -> bool:
         """壁紙を生成してデスクトップに適用する。
@@ -208,6 +243,10 @@ class CalendarWallpaperApp(tk.Tk):
             image.save(WALLPAPER_OUTPUT_PATH, format="PNG")
             ok = tray_support.apply_wallpaper_file(WALLPAPER_OUTPUT_PATH)
             self._last_applied_date = datetime.date.today()
+            self._last_applied_is_today_layout = force_today or self._is_today_tab()
+            if self._settings.get("today_wallpaper_applied") is not self._last_applied_is_today_layout:
+                self._settings["today_wallpaper_applied"] = self._last_applied_is_today_layout
+                tray_support.save_settings(self._settings)
             logger.info("壁紙を更新しました(適用=%s): %s", ok, WALLPAPER_OUTPUT_PATH)
             self._update_preview()
         except Exception as exc:
@@ -229,24 +268,20 @@ class CalendarWallpaperApp(tk.Tk):
         self._apply_today_wallpaper(force_today=False, notify=True)
 
     def _check_date_changed(self):
-        # 常駐中に日付が変わったら壁紙を更新する
-        if (self._tray_icon is not None and self._last_applied_date is not None
-                and self._last_applied_date != datetime.date.today()):
-            self._refresh_wallpaper_async()
+        # 常駐中に日付が変わったら壁紙を更新し、天気が未取得・古いなら取り直す
+        now = datetime.datetime.now()
+        date_changed = (self._tray_icon is not None and self._last_applied_date is not None
+                        and self._last_applied_date != now.date())
+        fetched_at = self._weather_fetched_at
+        weather_stale = (fetched_at is None or fetched_at.date() != now.date()
+                         or now - fetched_at >= WEATHER_REFRESH_INTERVAL)
+        # 前回の試行が今日なら、再試行まで間隔を空ける(時計が戻った場合は待たない)
+        waiting = (self._last_refresh_at is not None
+                   and self._last_refresh_at.date() == now.date()
+                   and datetime.timedelta(0) <= now - self._last_refresh_at < REFRESH_RETRY_INTERVAL)
+        if (date_changed or weather_stale) and not waiting:
+            self._start_refresh(apply=date_changed)
         self.after(DATE_CHECK_INTERVAL_MS, self._check_date_changed)
-
-    def _fetch_weather_async(self):
-        """天気を別スレッドで取得し、完了後にプレビューを更新する(失敗時は天気なし)。"""
-        try:
-            data = fetch_weather_detailed(location=WEATHER_LOCATION)
-        except Exception:
-            logger.exception("天気の取得に失敗しました。天気なしで表示します。")
-            return
-        self._weather_data = data or None
-        try:
-            self.after(0, self._update_preview)
-        except RuntimeError:
-            pass  # ウィンドウ終了後
 
     def _tx(self, widget, spec, option: str = "text"):
         """widget の文字を言語切替に追従させる(spec は文字列キー、または文字列を返す関数)。"""
@@ -255,7 +290,7 @@ class CalendarWallpaperApp(tk.Tk):
         return widget
 
     def _apply_language(self):
-        self.title(t("app_title"))
+        self.title(f"{t('app_title')} v{APP_VERSION}")
         for widget, option, spec in self._i18n:
             widget.configure(**{option: spec() if callable(spec) else t(spec)})
         for i, key in enumerate(("tab_today", "tab_calendar")):
@@ -649,6 +684,7 @@ def _apply_window_icon(root: tk.Tk) -> None:
 
 
 def main():
+    logger.info("起動: v%s", APP_VERSION)
     _set_app_user_model_id()
     # 二重起動の防止: すでに起動中なら、そちらのウィンドウを前面に出して終了する
     show_requests: queue.Queue = queue.Queue()

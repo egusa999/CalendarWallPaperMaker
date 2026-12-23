@@ -6,29 +6,21 @@
 3. open_issues.md
 (narrative_archive.md は詳細な経緯を調べたいときだけ読めばよく、毎回読む必要はない)
 
-■ 現在の正確なステータス(2026-12-20時点)
-- カレンダー壁紙メーカー(app.py / image_processor.py / calendar_renderer.py / font_utils.py / constants.py / cli.py / weather.py / daily_wallpaper.py)は主要機能を実装済み。
-- デフォルトレイアウトは「本日の表示」(LAYOUT_TODAY)。本日の日付を大きく赤色で左寄せ表示し、右側に天気(絵文字・最高/最低気温・降水確率)、下に曜日を表示。
-- カレンダーグリッド(横一列/週ごとグリッド)も利用可能(--layout horizontal / --layout weekly_grid)。
-- CLI(cli.py)でGUIなしで壁紙生成可能。每日自動更新(daily_wallpaper.py)も対応済み。
-- 天気情報は wttr.in(無料・APIキー不要)をデフォルトで使用。OpenWeatherMapも選択可能。
-- 天気取得は `fetch_weather_detailed()` で JSON 形式(wttr.in format=j1)から最高/最低気温・降水確率・絵文字を取得。
-- 天気情報はデフォルトで「岡山」を指定。
-- 直近の重大バグ(フォント一覧取得が fc-list 依存でWindows/Mac非対応だった件)は修正済み。
+■ 現在の正確なステータス(2026-12-23時点)
+- ソースは v1.1.1。天気は3時間おきに更新し壁紙にも反映、失敗時は約5分間隔で再試行。気温は `4/-2°C` 形式。バージョンはタイトル・トレイ・起動ログに表示。
+- テスト: `python3 -m unittest discover tests` で10件成功。Windows 実機では未確認。
+- Windows の exe: 最後に報告されたビルドは起動中のロックで失敗。dist は途中まで削除され、壊れている可能性あり。
+- コードと引き継ぎファイルは v1.1.1 として push 済み。GitHub の Release(exe)は v1.0.0 のまま。
 
 ■ Next Action(次回最優先タスク)
-1. open_issues.md の中優先事項「daily_wallpaper.py の cron 設定」に着手する。ユーザーが `0 6 * * * python3 /root/onedrive/ClaudeCode/CalendarWallPaperMaker/daily_wallpaper.py` を設定する。
-2. 背景画像を指定する場合は `daily_wallpaper.py` 上部の `BACKGROUND_IMAGE` を変更する。
-3. 実機(Windows/Mac)での動作確認はユーザーが別途実施する。
+1. ユーザーに v1.1.1 の exe ビルドと実機表示(°C・タイトルの番号)の結果を確認する。
+2. 問題なければ、依頼を受けて Release v1.1.1 を作成する。
+3. `.config/gh` の削除について承認を得る(open_issues.md 中優先。未承認のまま消さない)。
 
 ■ ファイル構成まとめ
-- narrative_log.md: 直近セッションの要約(軽量版、毎回読む)
-- rules.md: 不変の仕様ルール集(なぜそうしたかの根拠付き、毎回読む)
-- open_issues.md: 未解決事項一覧(優先度別、毎回読む)
-- narrative_archive.md: 詳細な経緯・意思決定の記録(必要なときだけ読む)
-- next_session_prompt.txt: 本ファイル。セッション開始時の入口
-- session_start_prompt.txt: セッション開始時に人間が貼り付ける定型文
-- session_end_prompt.txt: セッション終了時に人間が貼り付ける定型文
-- weather.py: 天気取得モジュール(wttr.in / OpenWeatherMap対応)
-- cli.py: CLIエントリポイント(GUIなし壁紙生成)
-- daily_wallpaper.py: 每日自動更新スクリプト(cron用)
+- narrative_log.md / rules.md / open_issues.md / narrative_archive.md: 引き継ぎ一式
+- app.py(GUI) / i18n.py(日英文字列) / tray_support.py(トレイ・自動起動・二重起動・壁紙適用)
+- calendar_renderer.py(描画) / weather.py(urllib) / cli.py / daily_wallpaper.py(cron用)
+- launch_gui.vbs / create_shortcut.bat / build_exe.bat / tools/make_icon.py / assets/
+- README.md(日本語) / README_en.md / LICENSE(MIT)
+- tests/(unittest: 天気の更新・気温の表示)

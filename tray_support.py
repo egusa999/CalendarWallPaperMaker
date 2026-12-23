@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 
+from constants import APP_VERSION
 from i18n import t
 
 logger = logging.getLogger(__name__)
@@ -170,7 +171,7 @@ def create_tray_icon(on_open, on_refresh, on_quit):
         pystray.MenuItem(t("tray_refresh"), lambda: on_refresh()),
         pystray.MenuItem(t("tray_quit"), lambda: on_quit()),
     )
-    return pystray.Icon(APP_NAME, img, t("app_title"), menu)
+    return pystray.Icon(APP_NAME, img, f"{t('app_title')} v{APP_VERSION}", menu)
 
 
 # ---- 二重起動の防止 ---------------------------------------------------------
