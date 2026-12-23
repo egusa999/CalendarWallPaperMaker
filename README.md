@@ -7,8 +7,9 @@
 ## 主な機能
 
 - **2つのタブ**
-  - **本日の表示**(既定): 年月・日付・曜日(英語3文字)・天気(岡山)を左下に表示。毎日書き換える用途のため年月の指定欄はなく、黒帯もありません。
+  - **本日の表示**(既定): 年月・日付・曜日(英語3文字)・天気を左下に表示。毎日書き換える用途のため年月の指定欄はなく、黒帯もありません。
   - **カレンダー(年月指定)**: 年月を指定し、横一列/週ごとグリッドのカレンダーを描画。
+- **天気の場所**: 一覧から選ぶか、世界中の地名を検索して候補から選択。「現在地(自動)」は Windows の位置情報を使い、使えないときは接続元のIPアドレスから推定します(ずれることがあります)。座標は約1km単位に丸めて送信。3時間おきに更新。
 - **壁紙に設定**: ボタン1つで、今の表示を画像として保存してデスクトップ壁紙に設定(Windows / Mac / Linux)
 - **タスクトレイ常駐**(`pystray` が必要): ウィンドウを閉じても常駐し、日付が変わると壁紙を自動更新
 - **PC起動時に自動起動**(Windows / Linux): 起動時にトレイへ入り、今日の壁紙を設定
@@ -54,12 +55,13 @@ python3 daily_wallpaper.py   # 今日の壁紙を生成して適用(cron / タ�
 | calendar_renderer.py | 描画(本日の表示 / 横一列 / 週ごとグリッド) |
 | weather.py | 天気取得(wttr.in / OpenWeatherMap) |
 | cli.py / daily_wallpaper.py | GUIなしの生成 / 毎日の自動更新 |
+| geolocation.py | 現在地(Windows)・地名検索([Open-Meteo](https://open-meteo.com/) / GeoNames) |
 | image_processor.py, font_utils.py, constants.py | 画像加工・フォント一覧・定数 |
 | launch_gui.vbs, create_shortcut.bat, tools/make_icon.py, assets/ | Windows起動用・アイコン |
 
 ## メモ
 
-- 天気の取得に失敗したときは、天気なしで表示します。取得場所は `Okayama`(`app.py` / `daily_wallpaper.py` の設定)。
+- 天気の取得に失敗したときは、天気なしで表示します。既定の場所は岡山です(`daily_wallpaper.py` は `WEATHER_LOCATION` で指定)。
 - 記号(☁ ☂)はフォントによって無いため、記号だけ別フォントで描いています。
 - トレイのアプリ名が「Python」と表示される場合があります(Python のまま動かしているため。exe 化すると直ります)。
 - 詳細な仕様は `rules.md`、未解決事項は `open_issues.md` を参照。

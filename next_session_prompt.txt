@@ -7,19 +7,20 @@
 (narrative_archive.md は詳細な経緯を調べたいときだけ読めばよく、毎回読む必要はない)
 
 ■ 現在の正確なステータス(2026-12-23時点)
-- ソースは v1.1.1。天気は3時間おきに更新し壁紙にも反映、失敗時は約5分間隔で再試行。気温は `4/-2°C` 形式。バージョンはタイトル・トレイ・起動ログに表示。
-- テスト: `python3 -m unittest discover tests` で10件成功。Windows 実機では未確認。
+- ソースは v1.2.0(天気の場所の選択・検索・現在地を追加)。天気は3時間おきに更新し壁紙にも反映、失敗時は約5分間隔で再試行。気温は `4/-2°C` 形式。バージョンはタイトル・トレイ・起動ログに表示。
+- テスト: `python3 -m unittest discover tests` で25件成功。Windows 実機では未確認。
 - Windows の exe: 最後に報告されたビルドは起動中のロックで失敗。dist は途中まで削除され、壊れている可能性あり。
-- コードと引き継ぎファイルは v1.1.1 として push 済み。GitHub の Release(exe)は v1.0.0 のまま。
+- コードと引き継ぎファイルは v1.2.0 として push 済み。GitHub の Release(exe)は v1.0.0 のまま。
 
 ■ Next Action(次回最優先タスク)
-1. ユーザーに v1.1.1 の exe ビルドと実機表示(°C・タイトルの番号)の結果を確認する。
-2. 問題なければ、依頼を受けて Release v1.1.1 を作成する。
+1. ユーザーに v1.2.0 の exe ビルドと実機表示(°C・タイトルの番号)の結果を確認する。
+2. 問題なければ、依頼を受けて Release v1.2.0 を作成する。
 3. `.config/gh` の削除について承認を得る(open_issues.md 中優先。未承認のまま消さない)。
 
 ■ ファイル構成まとめ
 - narrative_log.md / rules.md / open_issues.md / narrative_archive.md: 引き継ぎ一式
 - app.py(GUI) / i18n.py(日英文字列) / tray_support.py(トレイ・自動起動・二重起動・壁紙適用)
+- geolocation.py(現在地・地名検索)
 - calendar_renderer.py(描画) / weather.py(urllib) / cli.py / daily_wallpaper.py(cron用)
 - launch_gui.vbs / create_shortcut.bat / build_exe.bat / tools/make_icon.py / assets/
 - README.md(日本語) / README_en.md / LICENSE(MIT)

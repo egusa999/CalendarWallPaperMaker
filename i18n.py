@@ -33,6 +33,21 @@ STRINGS = {
     "pystray_missing": {"ja": "(pystray未導入)", "en": "(pystray not installed)"},
     "autostart": {"ja": "PC起動時に自動で起動(壁紙も更新)", "en": "Start with the PC (and update the wallpaper)"},
     "language": {"ja": "言語:", "en": "Language:"},
+    "weather_location": {"ja": "天気の場所:", "en": "Weather location:"},
+    "weather_auto": {"ja": "現在地(自動)", "en": "Current location (auto)"},
+    "weather_loading": {"ja": "取得中...", "en": "Loading..."},
+    "weather_search": {"ja": "検索", "en": "Search"},
+    "weather_searching": {"ja": "検索中...", "en": "Searching..."},
+    "weather_use_as_is": {"ja": "「{name}」のまま使う", "en": "Use \"{name}\" as typed"},
+    "weather_place_device": {
+        "ja": "取得地点: {place}(Windowsの位置情報)", "en": "Weather for: {place} (Windows location)"},
+    "weather_place_ip": {
+        "ja": "取得地点: {place}(IPアドレスから推定)", "en": "Weather for: {place} (estimated from IP address)"},
+    "weather_place": {"ja": "取得地点: {place}", "en": "Weather for: {place}"},
+    "weather_failed": {
+        "ja": "取得できません(場所名か接続を確認)",
+        "en": "Unavailable (check the place name or connection)",
+    },
     "tray_open": {"ja": "開く", "en": "Open"},
     "tray_refresh": {"ja": "今日の壁紙を更新して適用", "en": "Update and apply today's wallpaper"},
     "tray_quit": {"ja": "終了", "en": "Quit"},

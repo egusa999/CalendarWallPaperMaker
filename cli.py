@@ -91,7 +91,7 @@ def parse_args():
     )
     parser.add_argument(
         "--location", type=str, default="Japan",
-        help="天気情報の場所(デフォルト: Japan)",
+        help="天気情報の場所(日本語の地名も可。空文字なら接続元から現在地を推定。デフォルト: Japan)",
     )
     parser.add_argument(
         "--weather-source", type=str, default=DEFAULT_WEATHER_SOURCE,

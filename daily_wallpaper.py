@@ -26,7 +26,7 @@ WALLPAPER_PATH = os.path.expanduser("~/calendar_wallpaper.png")
 BACKGROUND_IMAGE = None  # "bg.jpg" のようにパスを指定
 
 # 天気情報の設定
-WEATHER_LOCATION = "Okayama"  # 天気の場所(岡山市)
+WEATHER_LOCATION = "岡山"  # 天気の場所(岡山市。"" なら接続元から現在地を推定)
 WEATHER_SOURCE = "wttr"     # "wttr"(デフォルト・APIキー不要) または "openweather"
 OPENWEATHER_API_KEY = None  # WEATHER_SOURCE="openweather" のみ必要
 OPENWEATHER_LAT = None      # WEATHER_SOURCE="openweather" のみ必要

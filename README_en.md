@@ -7,8 +7,9 @@ A GUI app that turns any image (or a plain default background) into a 16:9 deskt
 ## Features
 
 - **Two tabs**
-  - **Today** (default): month/year, date, weekday (3-letter English) and the weather (Okayama) at the bottom left. Meant to be rewritten every day, so there is no month picker and no dark band.
+  - **Today** (default): month/year, date, weekday (3-letter English) and the weather at the bottom left. Meant to be rewritten every day, so there is no month picker and no dark band.
   - **Calendar (pick month)**: choose a year and month and draw a single-row or weekly-grid calendar.
+- **Weather location**: pick from the list, or search for any place in the world and choose a match. "Current location (auto)" uses the Windows location service and falls back to an estimate from your IP address, which may be off. Coordinates are rounded to about 1 km before being sent. Updated every 3 hours.
 - **Set as wallpaper**: one button saves the current design as an image and sets it as the desktop wallpaper (Windows / macOS / Linux).
 - **System tray residency** (requires `pystray`): keeps running after the window is closed and refreshes the wallpaper when the date changes.
 - **Start with the PC** (Windows / Linux): starts in the tray and sets today's wallpaper.
@@ -54,12 +55,13 @@ Run `build_exe.bat` to produce `%LOCALAPPDATA%\CalendarWallpaperMaker\dist\Calen
 | calendar_renderer.py | Drawing (Today / single row / weekly grid) |
 | weather.py | Weather lookup (wttr.in / OpenWeatherMap) |
 | cli.py / daily_wallpaper.py | Generate without the GUI / daily auto-update |
+| geolocation.py | Current location (Windows) and place search ([Open-Meteo](https://open-meteo.com/) / GeoNames) |
 | image_processor.py, font_utils.py, constants.py | Image processing, font list, constants |
 | launch_gui.vbs, create_shortcut.bat, tools/make_icon.py, assets/ | Windows launcher and icon |
 
 ## Notes
 
-- If the weather lookup fails, the wallpaper is drawn without weather. The location is `Okayama` (set in `app.py` / `daily_wallpaper.py`).
+- If the weather lookup fails, the wallpaper is drawn without weather. The default location is Okayama City (for `daily_wallpaper.py`, set `WEATHER_LOCATION`).
 - Many fonts lack the symbols (cloud, umbrella), so only the symbols are drawn with a separate symbol font.
 - The tray entry may be listed as "Python" by Windows, because the app runs under Python itself (packaging it as an exe fixes this).
 - The tray menu and dialogs follow the selected language; log messages and the `cli.py` help stay in Japanese.

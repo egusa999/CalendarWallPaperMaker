@@ -7,6 +7,7 @@
 import json
 import logging
 import re
+import urllib.parse
 import urllib.request
 from types import SimpleNamespace
 
@@ -31,13 +32,29 @@ WEATHER_SOURCE_OPENWEATHER = "openweather"
 DEFAULT_WEATHER_SOURCE = WEATHER_SOURCE_WTTR
 
 
+def _wttr_url(location: str, fmt: str) -> str:
+    """wttr.in のURLを作る(日本語の地名も可。空文字なら接続元IPから現在地を推定)。"""
+    return f"https://wttr.in/{urllib.parse.quote(location.strip(), safe='')}?format={fmt}"
+
+
+def _parse_place(data: dict) -> str | None:
+    """実際に天気を取得した地点名を返す(例: "Kurashiki, Okayama")。無ければ None。"""
+    try:
+        area = data["nearest_area"][0]
+        names = [area[key][0]["value"] for key in ("areaName", "region")]
+        names = ["".join(ch for ch in name if ch.isprintable()).strip() for name in names]
+    except (KeyError, IndexError, TypeError):
+        return None
+    return ", ".join(dict.fromkeys(name for name in names if name)) or None
+
+
 def fetch_weather_wttr(location: str = "Japan") -> str:
     """wttr.inから天気を取得する(APIキー不要)。
 
     例: "晴のち曇 / 18→22°C"
     """
     try:
-        result = _fetch_url(f"https://wttr.in/{location}?format=%c+%C")
+        result = _fetch_url(_wttr_url(location, "%c+%C"))
         if result.returncode == 0 and result.stdout.strip():
             # 例: "☀️ +22°C" または " partly cloudy "
             text = result.stdout.strip()
@@ -61,11 +78,12 @@ def fetch_weather_detailed_wttr(location: str = "Japan") -> dict:
         "high_temp": int,  # 最高気温(℃)
         "low_temp": int,   # 最低気温(℃)
         "precipitation_prob": int,  # 降水確率(%)
+        "place": str,  # 実際に取得した地点名(成功時のみ。不明ならNone)
     }
     取得失敗時は全Noneを返す。
     """
     try:
-        result = _fetch_url(f"https://wttr.in/{location}?format=j1")
+        result = _fetch_url(_wttr_url(location, "j1"))
         if result.returncode != 0:
             logger.warning("wttr.inのJSON取得に失敗(HTTPエラー)")
             return {"emoji": None, "high_temp": None, "low_temp": None, "precipitation_prob": None}
@@ -126,6 +144,7 @@ def fetch_weather_detailed_wttr(location: str = "Japan") -> dict:
             "high_temp": high_temp,
             "low_temp": low_temp,
             "precipitation_prob": precipitation_prob,
+            "place": _parse_place(data),
         }
     except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
         logger.warning("wttr.inからの詳細天気取得に失敗: %s", exc)

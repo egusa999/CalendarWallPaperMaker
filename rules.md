@@ -45,7 +45,9 @@
 
 - **F-1. 天気情報はデフォルトで `wttr.in`(無料・APIキー不要)を使用。** GUI・CLIとも `fetch_weather_detailed()`(JSON、format=j1)で絵文字・最高/最低気温・降水確率を取る(旧F-3を統合)。取得失敗時もエラーにはしない(全項目Noneの辞書を返す。空ではないので `data or 前回値` で判定しない)。
 - **F-2. 天気取得ソースを `OpenWeatherMap` に変更する場合は、`daily_wallpaper.py` の `WEATHER_SOURCE` / `OPENWEATHER_API_KEY` / `OPENWEATHER_LAT` / `OPENWEATHER_LON` を設定する。**
-- **F-4. デフォルトの天気取得場所は「岡山」。`daily_wallpaper.py` の `WEATHER_LOCATION` で指定。**
+- **F-4. 天気の場所はGUIで選ぶ(候補の都市・世界の地名検索・「現在地(自動)」)。既定は「岡山」。** 設定ファイルの `weather_location`(地名か "緯度,経度"、空文字=現在地)と `weather_location_label`(表示名)に保存。`Okayama` は県の中央付近に解決されるため日本語で指定する。`daily_wallpaper.py` は `WEATHER_LOCATION` で指定(GUIの設定とは別)。
+- **F-9. 現在地は Windows の位置情報 → 使えなければ接続元IPからの推定、の順(`geolocation.py`)。** 座標は小数第2位(約1km)に丸めてから外部へ送る。Windows の位置情報は PowerShell 5.1 の `GeoCoordinateWatcher` を窓なし(CREATE_NO_WINDOW)で呼ぶ(F-5の例外)。
+- **F-10. 地名検索は Open-Meteo(無料・非商用はキー不要)。** 漢字だけの地名は「市」を付けた形も先に検索する(「倉敷」は0件、「岡山」は他県が出るため)。候補なしなら入力した名前のまま wttr.in に渡す。
 - **F-5. 天気取得は外部コマンド(`curl`)を使わず `urllib` で行う。** コンソール無しの起動でも、Windowsで黒いCMD窓が一瞬出るため(2026-12-21に発覚・修正)。
 - **F-6. GUIの天気は3時間おきに取り直す(`WEATHER_REFRESH_INTERVAL`)。失敗時は約5分間隔で再試行し、当日の取得済みデータは残す。前日の天気は出さない。** 日付変更と合わせて1分おきに確認する。
 - **F-7. 自動で壁紙を作り直すのは「本日の表示」を適用済みのときだけ。** 適用状態は設定ファイルの `today_wallpaper_applied` に保存し、手動起動時も適用し直す。「カレンダー」タブの壁紙は天気更新では上書きしない(日付変更時は従来どおり「本日の表示」になる)。

@@ -44,17 +44,20 @@ from constants import (
     CELL_FONT_SIZE_MAX,
     CELL_FONT_SIZE_DEFAULT,
     DEFAULT_FONT_FAMILY,
+    DEFAULT_WEATHER_LOCATION,
+    WEATHER_LOCATION_AUTO,
+    WEATHER_LOCATION_MAX_LENGTH,
+    WEATHER_LOCATION_PRESETS,
     STROKE_ENABLED_DEFAULT,
 )
 from image_processor import load_image, fit_to_16_9, ImageLoadError
 from calendar_renderer import draw_calendar, InvalidCalendarDateError
 from font_utils import list_available_font_families
 from weather import fetch_weather_detailed
+from geolocation import get_device_coordinates, search_places
 from cli import _get_default_background
 import tray_support
 from i18n import t, set_language, get_language, LANGUAGES
-
-WEATHER_LOCATION = "Okayama"  # daily_wallpaper.py と同じ既定の天気取得場所(rules.md F-4)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -83,6 +86,13 @@ class CalendarWallpaperApp(tk.Tk):
         self._preview_photo: ImageTk.PhotoImage | None = None
         self._font_families = list_available_font_families()
 
+        saved_location = self._settings.get("weather_location")
+        self._weather_location: str = (
+            saved_location if isinstance(saved_location, str) else DEFAULT_WEATHER_LOCATION)
+        saved_label = self._settings.get("weather_location_label")
+        self._weather_location_label: str = saved_label if isinstance(saved_label, str) else ""
+        self._place_query: str | None = None  # 検索中の地名
+        self._weather_status = ("weather_loading", {})  # (i18nキー, 引数)
         self._weather_data: dict | None = None
         self._weather_fetched_at: datetime.datetime | None = None  # _weather_data を取得した日時
         self._refresh_running = False
@@ -145,8 +155,9 @@ class CalendarWallpaperApp(tk.Tk):
         try:
             while True:
                 event = self._tray_events.get_nowait()
-                if isinstance(event, tuple):  # ("weather", 取得結果)
-                    self._on_weather_fetched(event[1])
+                if isinstance(event, tuple):  # (種類, 引数...) 別スレッドからの結果
+                    handler = {"weather": self._on_weather_fetched, "places": self._on_places_found}[event[0]]
+                    handler(*event[1:])
                 elif event == "open":
                     self.deiconify()
                     self.lift()
@@ -203,18 +214,28 @@ class CalendarWallpaperApp(tk.Tk):
             return  # 取得中のものが終わった時点で apply も反映される
         self._refresh_running = True
         self._last_refresh_at = datetime.datetime.now()
+        location = self._weather_location
 
         def work():
             data = None
+            status_key = "weather_place"
             try:
-                data = fetch_weather_detailed(location=WEATHER_LOCATION)
+                target = location
+                if location == WEATHER_LOCATION_AUTO:
+                    # Windowsの位置情報を優先し、使えなければ接続元IPからの推定(空文字)に任せる
+                    target = get_device_coordinates() or WEATHER_LOCATION_AUTO
+                    status_key = "weather_place_device" if target else "weather_place_ip"
+                data = fetch_weather_detailed(location=target)
             except Exception:
                 logger.exception("天気の取得に失敗しました。")
-            self._tray_events.put(("weather", data))
+            self._tray_events.put(("weather", data, location, status_key))
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_weather_fetched(self, data: dict | None):
+    def _on_weather_fetched(self, data: dict | None, location: str, status_key: str = "weather_place"):
         self._refresh_running = False
+        if location != self._weather_location:  # 取得中に場所が変わった: 結果を捨てて取り直す
+            self._start_refresh(apply=False)
+            return
         apply, self._refresh_apply = self._refresh_apply, False
         now = datetime.datetime.now()
         # 取得失敗時は全項目Noneの辞書が返るため、中身があるときだけ採用する
@@ -222,13 +243,102 @@ class CalendarWallpaperApp(tk.Tk):
         if fetched:
             self._weather_data = data
             self._weather_fetched_at = now
+            place = data.get("place") or self._weather_location_text()
+            self._set_weather_status(status_key, place=place)
         elif self._weather_fetched_at is None or self._weather_fetched_at.date() != now.date():
             self._weather_data = None  # 前日の天気を今日の天気として出さない
+            self._set_weather_status("weather_failed")
         # 「本日の表示」を適用済みなら、天気を取り直すたびに壁紙も作り直す
         if apply or (fetched and self._last_applied_is_today_layout):
             self._apply_today_wallpaper()
         else:
             self._update_preview()
+
+    def _set_weather_status(self, key: str, **fmt):
+        self._weather_status = (key, fmt)
+        if self._place_query is None:  # 地名の検索中は「検索中...」を残す
+            self._show_weather_status()
+
+    def _show_weather_status(self):
+        key, fmt = self._weather_status
+        self._weather_status_label.configure(text=t(key, **fmt))
+
+    def _weather_location_text(self) -> str:
+        return self._weather_location_label or self._weather_location or t("weather_auto")
+
+    def _weather_location_input(self) -> str:
+        return " ".join(self._weather_location_var.get().split())[:WEATHER_LOCATION_MAX_LENGTH]
+
+    def _on_weather_location_selected(self, _event=None):
+        """一覧(現在地・候補の都市)から選んだとき。"""
+        text = self._weather_location_input()
+        self._set_weather_location(WEATHER_LOCATION_AUTO if text == t("weather_auto") else text)
+
+    def _on_weather_location_search(self, _event=None):
+        """入力された地名を世界中から検索する。結果は _on_places_found が受け取る。"""
+        text = self._weather_location_input()
+        if not text or text == self._weather_location_text():  # 空欄・変更なしは取り消しとみなす
+            self._place_query = None
+            self._weather_location_var.set(self._weather_location_text())
+            self._show_weather_status()
+            return
+        if text == t("weather_auto") or text in WEATHER_LOCATION_PRESETS:
+            self._on_weather_location_selected()
+            return
+        self._place_query = text
+        self._weather_status_label.configure(text=t("weather_searching"))
+        language = get_language()
+
+        def work():
+            places = []
+            try:
+                places = search_places(text, language)
+            except Exception:
+                logger.exception("地名検索に失敗しました。")
+            self._tray_events.put(("places", text, places))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_places_found(self, query: str, places: list[tuple[str, str]]):
+        if query != self._place_query:
+            return  # 検索中に別の場所が選ばれた・別の検索が始まった
+        self._place_query = None
+        self._show_weather_status()
+        if not places:  # 候補なし・検索の失敗: 入力された名前のまま天気サイトに任せる
+            self._set_weather_location(query)
+            return
+        menu = self._place_menu
+        menu.delete(0, "end")
+        for label, coordinates in places:
+            menu.add_command(
+                label=label, command=lambda c=coordinates, n=label: self._set_weather_location(c, n))
+        menu.add_separator()
+        menu.add_command(
+            label=t("weather_use_as_is", name=query), command=lambda: self._set_weather_location(query))
+        combo = self._weather_location_combo
+        try:
+            menu.tk_popup(combo.winfo_rootx(), combo.winfo_rooty() + combo.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def _set_weather_location(self, location: str, label: str = ""):
+        """天気の場所を変える。location は地名か "緯度,経度"、label は画面に出す名前。"""
+        self._place_query = None
+        changed = location != self._weather_location
+        self._weather_location = location
+        self._weather_location_label = label
+        self._weather_location_var.set(self._weather_location_text())
+        if not changed:
+            self._show_weather_status()
+            return
+        self._settings["weather_location"] = location
+        self._settings["weather_location_label"] = label
+        tray_support.save_settings(self._settings)
+        # 前の場所の天気は出さず、取り直す(「本日の表示」を適用済みなら壁紙も更新される)
+        self._weather_data = None
+        self._weather_fetched_at = None
+        self._set_weather_status("weather_loading")
+        self._update_preview()
+        self._start_refresh(apply=False)
 
     def _apply_today_wallpaper(self, force_today: bool = True, notify: bool = False) -> bool:
         """壁紙を生成してデスクトップに適用する。
@@ -293,6 +403,8 @@ class CalendarWallpaperApp(tk.Tk):
         self.title(f"{t('app_title')} v{APP_VERSION}")
         for widget, option, spec in self._i18n:
             widget.configure(**{option: spec() if callable(spec) else t(spec)})
+        self._weather_location_combo.configure(values=[t("weather_auto"), *WEATHER_LOCATION_PRESETS])
+        self._weather_location_var.set(self._weather_location_text())
         for i, key in enumerate(("tab_today", "tab_calendar")):
             self._notebook.tab(i, text=t(key))
         self._preview_canvas.itemconfigure(self._preview_placeholder_text_id, text=t("preview_placeholder"))
@@ -383,6 +495,27 @@ class CalendarWallpaperApp(tk.Tk):
             ttk.Radiobutton(
                 options_frame, text=fmt, value=fmt, variable=self._format_var,
             ).grid(row=0, column=3 + i, padx=(2, 8))
+
+        # 天気の場所: 一覧から選ぶか、地名を入力して検索(Enter)し候補から選ぶ
+        self._weather_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
+        self._weather_frame.grid(row=4, column=0, sticky="ew")  # layout_frame とはタブで入れ替わる
+        self._tx(ttk.Label(self._weather_frame), "weather_location").grid(row=0, column=0)
+        self._weather_location_var = tk.StringVar(value=self._weather_location_text())
+        self._weather_location_combo = ttk.Combobox(
+            self._weather_frame, textvariable=self._weather_location_var,
+            values=[t("weather_auto"), *WEATHER_LOCATION_PRESETS], width=30,
+        )
+        self._weather_location_combo.grid(row=0, column=1, padx=(2, 10))
+        self._weather_location_combo.bind("<<ComboboxSelected>>", self._on_weather_location_selected)
+        self._weather_location_combo.bind("<Return>", self._on_weather_location_search)
+        self._tx(ttk.Button(
+            self._weather_frame, command=self._on_weather_location_search,
+        ), "weather_search").grid(row=0, column=2, padx=(0, 10))
+        self._place_menu = tk.Menu(self, tearoff=False)
+        self._weather_status_label = self._tx(
+            ttk.Label(self._weather_frame),
+            lambda: t(self._weather_status[0], **self._weather_status[1]))
+        self._weather_status_label.grid(row=0, column=3, sticky="w")
 
         layout_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         layout_frame.grid(row=4, column=0, sticky="ew")
@@ -532,6 +665,10 @@ class CalendarWallpaperApp(tk.Tk):
                 frame.grid_remove()
             else:
                 frame.grid()
+        if self._is_today_tab():
+            self._weather_frame.grid()
+        else:
+            self._weather_frame.grid_remove()
         self._update_preview()
 
     def _on_date_changed(self):
